@@ -211,12 +211,13 @@ class ExternalExtensionLoader @Inject constructor(
     }
 
     /** Must be called before load() because extensions may capture their resources at load time. */
-    private fun prepareResources(plugin: Plugin, archive: File, diagnostics: TestDiagnostics? = null) {
+    private fun prepareResources(plugin: Plugin, archive: File, diagnostics: TestDiagnostics? = null): Boolean {
         try {
-            if (!ExtensionResources.hasResourceTable(archive)) return
+            if (!ExtensionResources.hasResourceTable(archive)) return true
             plugin.resources = ExtensionResources.load(context, archive)
             Log.d("Cs3Settings", "Loaded resources for ${archive.name}")
             diagnostics?.addStep("Extension resources: loaded")
+            return true
         } catch (e: Exception) {
             Log.w("Cs3Settings", "Resource loading failed for ${archive.name}", e)
             diagnostics?.addStep("Extension resources: ${e.javaClass.simpleName}: ${e.message?.take(100)}")
@@ -224,14 +225,21 @@ class ExternalExtensionLoader @Inject constructor(
             Log.w("Cs3Settings", "Resource loading compatibility error for ${archive.name}", e)
             diagnostics?.addStep("Extension resources: ${describeLoadFailure(e)}")
         }
+        return false
     }
 
-    private fun retainSettings(scraperId: String, plugin: Plugin, diagnostics: TestDiagnostics? = null) {
+    private fun retainSettings(scraperId: String, plugin: Plugin, resourcesReady: Boolean, diagnostics: TestDiagnostics? = null) {
         val callback = plugin.openSettings
-        if (callback != null) settingsCallbacks[scraperId] = callback
-        else settingsCallbacks.remove(scraperId)
+        when {
+            callback == null -> settingsCallbacks.remove(scraperId)
+            !resourcesReady -> settingsCallbacks[scraperId] = {
+                throw IllegalStateException("Extension settings resources are unavailable")
+            }
+            else -> settingsCallbacks[scraperId] = callback
+        }
         val status = when {
             callback == null -> "not provided"
+            !resourcesReady -> "callback blocked: resource validation failed"
             plugin.resources == null -> "callback registered (no loaded resource table)"
             else -> "callback and resources ready"
         }
@@ -357,7 +365,7 @@ class ExternalExtensionLoader @Inject constructor(
             }
 
             plugin.filename = dexFile.absolutePath
-            prepareResources(plugin, dexFile)
+            val resourcesReady = prepareResources(plugin, dexFile)
 
             // Ensure global stubs are initialized for extensions
             extractorRegistry.installGlobal()
@@ -382,7 +390,7 @@ class ExternalExtensionLoader @Inject constructor(
             }
 
             // Register any extractors and settings callback the plugin provides.
-            retainSettings(scraperId, plugin)
+            retainSettings(scraperId, plugin, resourcesReady)
             extractorRegistry.registerAll(plugin.registeredExtractorAPIs)
 
             var apis = plugin.registeredMainAPIs
@@ -527,7 +535,7 @@ class ExternalExtensionLoader @Inject constructor(
             diagnostics.addStep("Plugin: ${plugin.javaClass.simpleName}, sameBaseClass=$sameClass, isWrapper=${plugin is ReflectivePluginWrapper}")
 
             plugin.filename = dexFile.absolutePath
-            prepareResources(plugin, dexFile, diagnostics)
+            val resourcesReady = prepareResources(plugin, dexFile, diagnostics)
             extractorRegistry.installGlobal()
 
             val activity = AcraApplication.getActivity()
@@ -540,7 +548,7 @@ class ExternalExtensionLoader @Inject constructor(
                 diagnostics.addStep("load() ERROR: ${describeLoadFailure(e)}")
             }
 
-            retainSettings(scraperId, plugin, diagnostics)
+            retainSettings(scraperId, plugin, resourcesReady, diagnostics)
             extractorRegistry.registerAll(plugin.registeredExtractorAPIs)
 
             var apis = plugin.registeredMainAPIs
