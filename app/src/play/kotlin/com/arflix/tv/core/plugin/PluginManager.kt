@@ -42,6 +42,12 @@ class PluginManager @Inject constructor() {
         removeMissingLocal: Boolean = true
     ) {}
 
+    suspend fun getExternalExtensionChoices(repoId: String): Result<List<com.arflix.tv.domain.model.ExternalExtensionChoice>> =
+        Result.failure(Exception("Plugins are not supported in this version"))
+
+    suspend fun applyExternalExtensionSelection(repoId: String, selectedIds: Set<String>): Result<com.arflix.tv.domain.model.ExternalExtensionSelectionResult> =
+        Result.failure(Exception("Plugins are not supported in this version"))
+
     suspend fun refreshRepository(repoId: String): Result<Unit> {
         return Result.failure(Exception("Plugins are not supported in this version"))
     }

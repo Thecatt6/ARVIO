@@ -7,4 +7,13 @@
     <string name="cs3_settings_loading">Caricamento delle impostazioni dell’estensione…</string>
     <string name="cs3_settings_unavailable">Questa estensione non dispone di impostazioni accessibili.</string>
     <string name="cs3_settings_failed">Le impostazioni di questa estensione non sono compatibili con ARVIO.</string>
+    <string name="cs3_manage_extensions">Gestisci estensioni</string>
+    <string name="cs3_select_explanation">Seleziona le estensioni da installare. Deseleziona quelle installate per disinstallarle. Il download parte solo dopo la conferma.</string>
+    <string name="cs3_installed">Installata</string>
+    <string name="cs3_not_installed">Non installata</string>
+    <string name="cs3_unavailable">Non disponibile</string>
+    <string name="cs3_selected_count">Selezionate: %1$d</string>
+    <string name="cs3_apply_selection">Applica</string>
+    <string name="cs3_installed_count">Estensioni installate: %1$d</string>
+    <string name="cs3_install_failed">Impossibile scaricare %1$d estensioni.</string>
 </resources>

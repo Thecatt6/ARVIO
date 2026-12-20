@@ -3,6 +3,7 @@ package com.arflix.tv.ui.screens.plugin
 import android.graphics.Bitmap
 import androidx.annotation.StringRes
 import com.arflix.tv.core.plugin.TestDiagnostics
+import com.arflix.tv.domain.model.ExternalExtensionChoice
 import com.arflix.tv.domain.model.LocalScraperResult
 import com.arflix.tv.domain.model.PluginRepository
 import com.arflix.tv.domain.model.ScraperInfo
@@ -18,6 +19,7 @@ data class PluginUiState(
     val repositories: List<PluginRepository> = emptyList(),
     val scrapers: List<ScraperInfo> = emptyList(),
     val isLoading: Boolean = false,
+    val extensionPicker: ExtensionPickerState? = null,
     val isAddingRepo: Boolean = false,
     val isTesting: Boolean = false,
     val testResults: List<LocalScraperResult>? = null,
@@ -34,6 +36,8 @@ data class PluginUiState(
     // Pending scraper enable confirmation
     val pendingScraperEnable: PendingScraperEnableInfo? = null
 )
+
+data class ExtensionPickerState(val repoId: String, val repoName: String, val choices: List<ExternalExtensionChoice>)
 
 data class PendingRepoChangeInfo(
     val changeId: String,
@@ -52,6 +56,9 @@ sealed interface PluginUiEvent {
     data class AddRepository(val url: String) : PluginUiEvent
     data class RemoveRepository(val repoId: String) : PluginUiEvent
     data class RefreshRepository(val repoId: String) : PluginUiEvent
+    data class OpenExtensionPicker(val repoId: String) : PluginUiEvent
+    data class ConfirmExtensionSelection(val repoId: String, val selectedIds: Set<String>) : PluginUiEvent
+    data object DismissExtensionPicker : PluginUiEvent
     data class ToggleScraper(val scraperId: String, val enabled: Boolean) : PluginUiEvent
     data class ToggleAllScrapersForRepo(val repoId: String, val enabled: Boolean) : PluginUiEvent
     data class TestScraper(val scraperId: String) : PluginUiEvent

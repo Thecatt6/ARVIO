@@ -6,6 +6,11 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.ui.semantics.Role
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.Button
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -89,8 +94,11 @@ fun PluginScreen(
     val repositories = uiState.repositories
     val scrapers = uiState.scrapers
 
-    // Each repository gets refresh and remove slots; each scraper gets its own toggle.
-    val repositorySlots = repositories.size * 2
+    // External repositories also expose their installation picker.
+    val repositoryActions = repositories.flatMap { repo ->
+        listOf(repo to 0, repo to 1) + if (repo.type == RepositoryType.EXTERNAL_DEX) listOf(repo to 2) else emptyList()
+    }
+    val repositorySlots = repositoryActions.size
     val scraperStartIndex = 1 + repositorySlots
     val scraperSlots = scrapers.flatMap { scraper ->
         listOf(scraper to 0, scraper to 1) +
@@ -106,7 +114,7 @@ fun PluginScreen(
         }
     }
 
-    val modalOpen = showAddDialog || showResetDialog || (repoToDelete != null)
+    val modalOpen = showAddDialog || showResetDialog || (repoToDelete != null) || uiState.extensionPicker != null
     LaunchedEffect(modalOpen) {
         onModalStateChanged(modalOpen)
     }
@@ -116,10 +124,12 @@ fun PluginScreen(
             when (enterTrigger) {
                 0 -> { showAddDialog = true }
                 in 1..repositorySlots -> {
-                    val repo = repositories[(enterTrigger - 1) / 2]
-                    if ((enterTrigger - 1) % 2 == 0) {
-                        if (!uiState.isLoading) viewModel.onEvent(PluginUiEvent.RefreshRepository(repo.id))
-                    } else repoToDelete = repo
+                    val (repo, action) = repositoryActions[enterTrigger - 1]
+                    if (!uiState.isLoading) when (action) {
+                        0 -> viewModel.onEvent(PluginUiEvent.RefreshRepository(repo.id))
+                        1 -> repoToDelete = repo
+                        2 -> viewModel.onEvent(PluginUiEvent.OpenExtensionPicker(repo.id))
+                    }
                 }
                 in scraperStartIndex until (scraperStartIndex + scrapersCount) -> {
                     if (scrapers.isNotEmpty()) {
@@ -144,6 +154,7 @@ fun PluginScreen(
         if (showAddDialog) showAddDialog = false
         else if (showResetDialog) showResetDialog = false
         else if (repoToDelete != null) repoToDelete = null
+        else if (uiState.extensionPicker != null) viewModel.onEvent(PluginUiEvent.DismissExtensionPicker)
     }
 
     BackHandler(enabled = !isMobile && !modalOpen) {
@@ -199,9 +210,20 @@ fun PluginScreen(
                             title = repo.name,
                             value = stringResource(R.string.delete),
                             isFocused = false,
-                            showDivider = idx < repositories.lastIndex,
+                            showDivider = idx < repositories.lastIndex || repo.type == RepositoryType.EXTERNAL_DEX,
                             onClick = { if (!uiState.isLoading) repoToDelete = repo }
                         )
+                        if (repo.type == RepositoryType.EXTERNAL_DEX) {
+                            MobileSettingsRow(
+                                icon = Icons.Default.Extension,
+                                title = repo.name,
+                                value = stringResource(R.string.cs3_manage_extensions),
+                                enabled = !uiState.isLoading,
+                                isFocused = false,
+                                showDivider = idx < repositories.lastIndex,
+                                onClick = { viewModel.onEvent(PluginUiEvent.OpenExtensionPicker(repo.id)) }
+                            )
+                        }
                     }
                 }
             }
@@ -347,7 +369,7 @@ fun PluginScreen(
                 )
 
                 repositories.forEachIndexed { idx, repo ->
-                    val slotIndex = 1 + idx * 2
+                    val slotIndex = 1 + repositoryActions.indexOf(repo to 0)
                     FocusableSettingsRow(
                         index = slotIndex,
                         focusedIndex = focusedIndex,
@@ -365,6 +387,16 @@ fun PluginScreen(
                         value = stringResource(R.string.delete),
                         onClick = { if (!uiState.isLoading) repoToDelete = repo }
                     )
+                    if (repo.type == RepositoryType.EXTERNAL_DEX) {
+                        FocusableSettingsRow(
+                            index = slotIndex + 2,
+                            focusedIndex = focusedIndex,
+                            icon = Icons.Default.Extension,
+                            title = repo.name,
+                            value = stringResource(R.string.cs3_manage_extensions),
+                            onClick = { if (!uiState.isLoading) viewModel.onEvent(PluginUiEvent.OpenExtensionPicker(repo.id)) }
+                        )
+                    }
                     Spacer(modifier = Modifier.height(12.dp))
                 }
                 Spacer(modifier = Modifier.height(12.dp))
@@ -463,6 +495,14 @@ fun PluginScreen(
                 )
             }
         }
+    }
+
+    uiState.extensionPicker?.let { picker ->
+        ExtensionPickerDialog(
+            picker = picker,
+            onConfirm = { viewModel.onEvent(PluginUiEvent.ConfirmExtensionSelection(picker.repoId, it)) },
+            onDismiss = { viewModel.onEvent(PluginUiEvent.DismissExtensionPicker) }
+        )
     }
 
     if (showAddDialog) {
@@ -569,6 +609,74 @@ fun FocusableSettingsToggleRow(
             .settingsFocusSlot(index)
             .focusProperties { canFocus = false }
     )
+}
+
+@Composable
+private fun ExtensionPickerDialog(
+    picker: ExtensionPickerState,
+    onConfirm: (Set<String>) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var selected by remember(picker) { mutableStateOf(picker.choices.filter { it.installed }.map { it.id }.toSet()) }
+    val firstFocus = remember { FocusRequester() }
+    Dialog(onDismissRequest = onDismiss) {
+        HideDialogSystemBars()
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(8.dp).clip(RoundedCornerShape(16.dp))
+                .background(BackgroundElevated).padding(20.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Text(picker.repoName, style = ArflixTypography.sectionTitle, color = TextPrimary)
+            Text(stringResource(R.string.cs3_select_explanation), style = ArflixTypography.body, color = TextSecondary)
+            Column(
+                modifier = Modifier.weight(1f, fill = false).heightIn(max = 360.dp).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                picker.choices.forEachIndexed { index, choice ->
+                    val checked = choice.id in selected
+                    val canToggle = choice.available || choice.installed
+                    var focused by remember(choice.id) { mutableStateOf(false) }
+                    Row(
+                        modifier = Modifier.fillMaxWidth()
+                            .then(if (index == 0) Modifier.focusRequester(firstFocus) else Modifier)
+                            .onFocusChanged { focused = it.isFocused }
+                            .background(if (focused) Color.White.copy(alpha = 0.12f) else Color.Transparent, RoundedCornerShape(8.dp))
+                            .toggleable(value = checked, enabled = canToggle, role = Role.Checkbox,
+                                onValueChange = { selected = if (it) selected + choice.id else selected - choice.id })
+                            .padding(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Checkbox(checked = checked, onCheckedChange = null, enabled = canToggle)
+                        Spacer(Modifier.width(8.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(choice.name, style = ArflixTypography.body, color = TextPrimary)
+                            val status = when {
+                                !choice.available -> stringResource(R.string.cs3_unavailable)
+                                choice.installed -> stringResource(R.string.cs3_installed)
+                                else -> stringResource(R.string.cs3_not_installed)
+                            }
+                            Text("v${choice.version} · $status", style = ArflixTypography.caption, color = TextSecondary)
+                        }
+                    }
+                }
+            }
+            Text(stringResource(R.string.cs3_selected_count, selected.size), color = TextSecondary)
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(onClick = onDismiss, modifier = Modifier.weight(1f)) {
+                    androidx.compose.material3.Text(stringResource(R.string.cancel))
+                }
+                Button(onClick = { onConfirm(selected) }, modifier = Modifier.weight(1f)) {
+                    androidx.compose.material3.Text(stringResource(R.string.cs3_apply_selection))
+                }
+            }
+        }
+    }
+    LaunchedEffect(picker) {
+        if (picker.choices.firstOrNull()?.let { it.available || it.installed } == true) {
+            kotlinx.coroutines.delay(100)
+            try { firstFocus.requestFocus() } catch (_: IllegalStateException) {}
+        }
+    }
 }
 
 @Composable

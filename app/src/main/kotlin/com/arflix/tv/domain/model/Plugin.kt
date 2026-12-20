@@ -85,6 +85,18 @@ data class ScraperManifestInfo(
     val limited: Boolean? = null
 )
 
+/** One entry in a CloudStream repository's installation picker. */
+data class ExternalExtensionChoice(
+    val id: String,
+    val name: String,
+    val description: String,
+    val version: String,
+    val installed: Boolean,
+    val available: Boolean
+)
+
+data class ExternalExtensionSelectionResult(val installedCount: Int, val failedCount: Int)
+
 /**
  * Installed scraper info with runtime state
  */
