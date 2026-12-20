@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="cs3_repo_notice">Sono supportati i repository CloudStream 3 (repo.json o plugins.json). Le estensioni eseguono codice di terze parti con i permessi dell\'app. Installa solo repository affidabili; le nuove estensioni CS3 sono disattivate finché non le abiliti.</string>
+    <string name="cs3_working">Aggiornamento dei repository dei plugin…</string>
+    <string name="cs3_test">Testa estensione</string>
+    <string name="cs3_testing">Test dell’estensione in corso…</string>
+</resources>

@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="cs3_repo_notice">CloudStream 3 repositories (repo.json or plugins.json) are supported. Extensions run third-party code with app permissions. Install only trusted repositories; new CS3 extensions are disabled until you enable them.</string>
+    <string name="cs3_working">Updating plugin repositories…</string>
+    <string name="cs3_test">Test extension</string>
+    <string name="cs3_testing">Testing extension…</string>
+</resources>

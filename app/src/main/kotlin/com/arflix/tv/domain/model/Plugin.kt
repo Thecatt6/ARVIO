@@ -132,8 +132,11 @@ data class LocalScraperResult(
     val seeders: Int? = null,
     val peers: Int? = null,
     val infoHash: String? = null,
-    val headers: Map<String, String>? = null
+    val headers: Map<String, String>? = null,
+    val subtitles: List<LocalScraperSubtitle> = emptyList()
 )
+
+data class LocalScraperSubtitle(val url: String, val language: String)
 
 /**
  * Manifest format for external extension repositories.

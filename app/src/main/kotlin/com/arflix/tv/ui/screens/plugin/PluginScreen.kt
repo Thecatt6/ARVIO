@@ -58,6 +58,7 @@ import com.arflix.tv.ui.screens.settings.settingsFocusSlot
 import com.arflix.tv.util.LocalDeviceType
 
 import com.arflix.tv.domain.model.PluginRepository
+import com.arflix.tv.domain.model.RepositoryType
 
 @Composable
 private fun PluginMessage.localizedText(): String =
@@ -87,13 +88,11 @@ fun PluginScreen(
     val repositories = uiState.repositories
     val scrapers = uiState.scrapers
 
-    // Dynamic index mapping
-    // Slot 0: Add button
-    // Slot 1 to repos.size: Repos
-    // Slot repos.size + 1 to repos.size + scrapers.size (or + 1 if empty text)
-    // Slot repos.size + scrapers.size + 1: Reset button
-    val scrapersCount = if (scrapers.isEmpty()) 1 else scrapers.size
-    val totalItems = 1 + repositories.size + scrapersCount + 1
+    // Each repository gets refresh and remove slots; each scraper gets its own toggle.
+    val repositorySlots = repositories.size * 2
+    val scraperStartIndex = 1 + repositorySlots
+    val scrapersCount = if (scrapers.isEmpty()) 1 else scrapers.size * 2
+    val totalItems = scraperStartIndex + scrapersCount + 1
 
     LaunchedEffect(totalItems) {
         onMaxIndexChanged((totalItems - 1).coerceAtLeast(0))
@@ -111,15 +110,21 @@ fun PluginScreen(
         if (enterTrigger >= 0) {
             when (enterTrigger) {
                 0 -> { showAddDialog = true }
-                in 1..repositories.size -> {
-                    val repo = repositories[enterTrigger - 1]
-                    viewModel.onEvent(PluginUiEvent.RemoveRepository(repo.id))
-                    onFocusedIndexChanged((enterTrigger - 1).coerceAtLeast(0))
+                in 1..repositorySlots -> {
+                    val repo = repositories[(enterTrigger - 1) / 2]
+                    if ((enterTrigger - 1) % 2 == 0) {
+                        if (!uiState.isLoading) viewModel.onEvent(PluginUiEvent.RefreshRepository(repo.id))
+                    } else repoToDelete = repo
                 }
-                in (1 + repositories.size)..(repositories.size + scrapersCount) -> {
+                in scraperStartIndex until (scraperStartIndex + scrapersCount) -> {
                     if (scrapers.isNotEmpty()) {
-                        val scraper = scrapers[enterTrigger - 1 - repositories.size]
-                        viewModel.onEvent(PluginUiEvent.ToggleScraper(scraper.id, !scraper.enabled))
+                        val offset = enterTrigger - scraperStartIndex
+                        val scraper = scrapers[offset / 2]
+                        if (offset % 2 == 0) {
+                            viewModel.onEvent(PluginUiEvent.ToggleScraper(scraper.id, !scraper.enabled))
+                        } else if (scraper.enabled && scraper.manifestEnabled && !uiState.isTesting) {
+                            viewModel.onEvent(PluginUiEvent.TestScraper(scraper.id))
+                        }
                     }
                 }
                 totalItems - 1 -> { showResetDialog = true }
@@ -149,6 +154,15 @@ fun PluginScreen(
                 Text(msg.localizedText(), color = Color.Red, style = ArflixTypography.body)
             }
 
+            uiState.successMessage?.let { msg ->
+                Text(msg.localizedText(), color = TextPrimary, style = ArflixTypography.body)
+            }
+            if (uiState.isTesting) {
+                Text(stringResource(R.string.cs3_testing), color = TextSecondary, style = ArflixTypography.body)
+            }
+            if (uiState.isAddingRepo || uiState.isLoading) {
+                Text(stringResource(R.string.cs3_working), color = TextSecondary, style = ArflixTypography.body)
+            }
             MobileSettingsCategory(title = stringResource(R.string.plugin_screen_add_repo)) {
                 MobileSettingsRow(
                     icon = Icons.Default.Add,
@@ -167,11 +181,19 @@ fun PluginScreen(
                         MobileSettingsRow(
                             icon = Icons.Default.Extension,
                             title = repo.name,
-                            subtitle = repo.url,
+                            subtitle = if (repo.type == RepositoryType.EXTERNAL_DEX) "CloudStream 3 · ${repo.scraperCount}" else repo.url,
+                            value = stringResource(R.string.refresh),
+                            isFocused = false,
+                            showDivider = true,
+                            onClick = { if (!uiState.isLoading) viewModel.onEvent(PluginUiEvent.RefreshRepository(repo.id)) }
+                        )
+                        MobileSettingsRow(
+                            icon = Icons.Default.Delete,
+                            title = repo.name,
                             value = stringResource(R.string.delete),
                             isFocused = false,
                             showDivider = idx < repositories.lastIndex,
-                            onClick = { repoToDelete = repo }
+                            onClick = { if (!uiState.isLoading) repoToDelete = repo }
                         )
                     }
                 }
@@ -192,11 +214,22 @@ fun PluginScreen(
                         MobileSettingsRow(
                             icon = Icons.Default.Extension,
                             title = scraper.name,
-                            subtitle = scraper.id,
+                            subtitle = if (scraper.type == RepositoryType.EXTERNAL_DEX) "CloudStream 3 · v${scraper.version}" else scraper.id,
                             value = if (scraper.enabled) stringResource(R.string.on) else stringResource(R.string.off),
+                            enabled = scraper.manifestEnabled,
+                            isFocused = false,
+                            toggleChecked = scraper.enabled,
+                            showDivider = true,
+                            onClick = { viewModel.onEvent(PluginUiEvent.ToggleScraper(scraper.id, !scraper.enabled)) }
+                        )
+                        MobileSettingsRow(
+                            icon = Icons.Default.Extension,
+                            title = scraper.name,
+                            value = stringResource(R.string.cs3_test),
+                            enabled = scraper.enabled && scraper.manifestEnabled && !uiState.isTesting,
                             isFocused = false,
                             showDivider = idx < scrapers.lastIndex,
-                            onClick = { viewModel.onEvent(PluginUiEvent.ToggleScraper(scraper.id, !scraper.enabled)) }
+                            onClick = { viewModel.onEvent(PluginUiEvent.TestScraper(scraper.id)) }
                         )
                     }
                 }
@@ -241,6 +274,15 @@ fun PluginScreen(
                 Spacer(modifier = Modifier.height(16.dp))
             }
 
+            uiState.successMessage?.let { msg ->
+                Text(msg.localizedText(), color = TextPrimary, style = ArflixTypography.body)
+            }
+            if (uiState.isTesting) {
+                Text(stringResource(R.string.cs3_testing), color = TextSecondary, style = ArflixTypography.body)
+            }
+            if (uiState.isAddingRepo || uiState.isLoading) {
+                Text(stringResource(R.string.cs3_working), color = TextSecondary, style = ArflixTypography.body)
+            }
             val accentColor = resolveAccentColor(fallback = Pink)
             val isAddRowFocused = (focusedIndex == 0)
             Row(
@@ -287,15 +329,23 @@ fun PluginScreen(
                 )
 
                 repositories.forEachIndexed { idx, repo ->
-                    val slotIndex = 1 + idx
+                    val slotIndex = 1 + idx * 2
                     FocusableSettingsRow(
                         index = slotIndex,
                         focusedIndex = focusedIndex,
+                        icon = Icons.Default.Extension,
+                        title = repo.name,
+                        subtitle = if (repo.type == RepositoryType.EXTERNAL_DEX) "CloudStream 3 · ${repo.scraperCount}" else repo.url,
+                        value = stringResource(R.string.refresh),
+                        onClick = { if (!uiState.isLoading) viewModel.onEvent(PluginUiEvent.RefreshRepository(repo.id)) }
+                    )
+                    FocusableSettingsRow(
+                        index = slotIndex + 1,
+                        focusedIndex = focusedIndex,
                         icon = Icons.Default.Delete,
                         title = repo.name,
-                        subtitle = repo.url,
                         value = stringResource(R.string.delete),
-                        onClick = { viewModel.onEvent(PluginUiEvent.RemoveRepository(repo.id)) }
+                        onClick = { if (!uiState.isLoading) repoToDelete = repo }
                     )
                     Spacer(modifier = Modifier.height(12.dp))
                 }
@@ -309,7 +359,7 @@ fun PluginScreen(
                 modifier = Modifier.padding(bottom = 10.dp)
             )
 
-            val scraperStartIdx = 1 + repositories.size
+            val scraperStartIdx = scraperStartIndex
             if (scrapers.isEmpty()) {
                 val slotIndex = scraperStartIdx
                 Text(
@@ -320,14 +370,26 @@ fun PluginScreen(
                 )
             } else {
                 scrapers.forEachIndexed { idx, scraper ->
-                    val slotIndex = scraperStartIdx + idx
+                    val slotIndex = scraperStartIdx + idx * 2
                     FocusableSettingsToggleRow(
                         index = slotIndex,
                         focusedIndex = focusedIndex,
                         title = scraper.name,
-                        subtitle = scraper.id,
+                        subtitle = if (scraper.type == RepositoryType.EXTERNAL_DEX) "CloudStream 3 · v${scraper.version}" else scraper.id,
                         isEnabled = scraper.enabled,
                         onToggle = { enabled -> viewModel.onEvent(PluginUiEvent.ToggleScraper(scraper.id, enabled)) }
+                    )
+                    FocusableSettingsRow(
+                        index = slotIndex + 1,
+                        focusedIndex = focusedIndex,
+                        icon = Icons.Default.Extension,
+                        title = scraper.name,
+                        value = stringResource(R.string.cs3_test),
+                        onClick = {
+                            if (scraper.enabled && scraper.manifestEnabled && !uiState.isTesting) {
+                                viewModel.onEvent(PluginUiEvent.TestScraper(scraper.id))
+                            }
+                        }
                     )
                     Spacer(modifier = Modifier.height(12.dp))
                 }
@@ -525,6 +587,12 @@ fun AddRepoDialog(
                         text = stringResource(R.string.plugin_screen_add_repo_dialog_title),
                         style = ArflixTypography.sectionTitle,
                         color = TextPrimary
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Text(
+                        text = stringResource(R.string.cs3_repo_notice),
+                        color = TextSecondary,
+                        style = ArflixTypography.body
                     )
                     Spacer(modifier = Modifier.height(16.dp))
 

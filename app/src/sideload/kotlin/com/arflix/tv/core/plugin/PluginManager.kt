@@ -19,6 +19,7 @@ import com.arflix.tv.domain.model.ScraperInfo
 import com.arflix.tv.domain.model.ScraperManifestInfo
 import com.squareup.moshi.Moshi
 import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -156,6 +157,7 @@ class PluginManager @Inject constructor(
                 null
             }
         } catch (e: Exception) {
+            if (e is CancellationException) throw e
             Log.e(TAG, "Failed to resolve short code '$code': ${e.message}")
             null
         } ?: try {
@@ -175,6 +177,7 @@ class PluginManager @Inject constructor(
                 }
             }
         } catch (e: Exception) {
+            if (e is CancellationException) throw e
             Log.e(TAG, "Fallback resolve for short code '$code' failed: ${e.message}")
             null
         }
@@ -273,7 +276,7 @@ class PluginManager @Inject constructor(
         scrapers,
         pluginsEnabled
     ) { scraperList, enabled ->
-        if (enabled) scraperList.filter { it.enabled } else emptyList()
+        if (enabled) scraperList.filter { it.enabled && it.manifestEnabled } else emptyList()
     }
 
     /**
@@ -331,6 +334,7 @@ class PluginManager @Inject constructor(
 
             Result.failure(Exception("Failed to parse repository: unrecognized format"))
         } catch (e: Exception) {
+            if (e is CancellationException) throw e
             Log.e(TAG, "Failed to add repository: ${e.message}", e)
             Result.failure(e)
         }
@@ -373,6 +377,7 @@ class PluginManager @Inject constructor(
             // Fall back to full auto-detection
             addRepository(sanitizedUrl)
         } catch (e: Exception) {
+            if (e is CancellationException) throw e
             Log.e(TAG, "Failed to add repository with hint: ${e.message}", e)
             Result.failure(e)
         }
@@ -423,12 +428,14 @@ class PluginManager @Inject constructor(
             type = RepositoryType.EXTERNAL_DEX
         )
 
-        dataStore.addRepository(repo)
-        downloadDexExtensions(repo.id, parseResult.plugins)
+        val count = downloadDexExtensions(repo.id, parseResult.plugins)
+        if (count == 0) return Result.failure(Exception("No valid CloudStream extensions could be installed"))
+        val installedRepo = repo.copy(scraperCount = count)
+        dataStore.addRepository(installedRepo)
 
-        Log.d(TAG, "External repository added: ${repo.name} with ${parseResult.plugins.size} extensions")
+        Log.d(TAG, "External repository added: ${repo.name} with $count extensions")
         triggerRemoteSync("repo added: ${repo.name}")
-        return Result.success(repo)
+        return Result.success(installedRepo)
     }
 
     /**
@@ -559,6 +566,7 @@ class PluginManager @Inject constructor(
 
             Result.success(Unit)
         } catch (e: Exception) {
+            if (e is CancellationException) throw e
             Log.e(TAG, "Failed to refresh repository: ${e.message}", e)
             Result.failure(e)
         }
@@ -568,19 +576,14 @@ class PluginManager @Inject constructor(
         val parseResult = externalRepoParser.tryParse(repo.url)
             ?: return Result.failure(Exception("Failed to parse external repository"))
 
-        // Evict stale class loaders for old scrapers
-        val oldScrapers = dataStore.scrapers.first().filter { it.repositoryId == repo.id }
-        oldScrapers.forEach { externalExtensionLoader.evictCache(it.id) }
-
-        val updatedRepo = repo.copy(
+        if (parseResult.plugins.isEmpty()) return Result.failure(Exception("Empty CloudStream repository"))
+        val count = downloadDexExtensions(repo.id, parseResult.plugins)
+        if (count == 0) return Result.failure(Exception("No CloudStream extensions available after refresh"))
+        dataStore.updateRepository(repo.copy(
             name = parseResult.name,
             lastUpdated = System.currentTimeMillis(),
-            scraperCount = parseResult.plugins.size
-        )
-        dataStore.updateRepository(updatedRepo)
-
-        downloadDexExtensions(repo.id, parseResult.plugins)
-
+            scraperCount = count
+        ))
         return Result.success(Unit)
     }
 
@@ -590,9 +593,12 @@ class PluginManager @Inject constructor(
     suspend fun toggleScraper(scraperId: String, enabled: Boolean) {
         val scraperList = dataStore.scrapers.first()
         val updatedScrapers = scraperList.map { scraper ->
-            if (scraper.id == scraperId) scraper.copy(enabled = enabled) else scraper
+            if (scraper.id == scraperId) scraper.copy(enabled = enabled && scraper.manifestEnabled) else scraper
         }
         dataStore.saveScrapers(updatedScrapers)
+        if (!enabled && scraperList.any { it.id == scraperId && it.type == RepositoryType.EXTERNAL_DEX }) {
+            externalExtensionLoader.evictCache(scraperId)
+        }
         triggerRemoteSync("scraper toggled: $scraperId=$enabled")
     }
 
@@ -602,9 +608,11 @@ class PluginManager @Inject constructor(
     suspend fun toggleAllScrapersForRepo(repoId: String, enabled: Boolean) {
         val scraperList = dataStore.scrapers.first()
         val updatedScrapers = scraperList.map { scraper ->
-            if (scraper.repositoryId == repoId) scraper.copy(enabled = enabled) else scraper
+            if (scraper.repositoryId == repoId) scraper.copy(enabled = enabled && scraper.manifestEnabled) else scraper
         }
         dataStore.saveScrapers(updatedScrapers)
+        if (!enabled) scraperList.filter { it.repositoryId == repoId && it.type == RepositoryType.EXTERNAL_DEX }
+            .forEach { externalExtensionLoader.evictCache(it.id) }
         triggerRemoteSync("all scrapers toggled for repo: $repoId=$enabled")
     }
 
@@ -633,6 +641,7 @@ class PluginManager @Inject constructor(
             return@coroutineScope emptyList()
         }
 
+        if (tmdbId.toIntOrNull()?.let { it > 0 } != true) return@coroutineScope emptyList()
         val enabledScraperList = enabledScrapers.first()
             .filter { it.supportsType(mediaType) }
 
@@ -642,17 +651,9 @@ class PluginManager @Inject constructor(
 
         Log.d(TAG, "Executing ${enabledScraperList.size} scrapers for $mediaType:$tmdbId")
 
-        // Preload all extractors from EXTERNAL_DEX repos before any scraper runs
-        val dexScraperIds = enabledScraperList
-            .filter { it.type == RepositoryType.EXTERNAL_DEX }
-            .map { it.id }
-        if (dexScraperIds.isNotEmpty()) {
-            // Also load ALL dex scrapers from the same repos (not just enabled ones)
-            // since extractors can live in any .cs3 file
-            val allDexIds = dataStore.scrapers.first()
-                .filter { it.type == RepositoryType.EXTERNAL_DEX }
-                .map { it.id }
-            externalExtensionLoader.ensureExtractorsLoaded(allDexIds)
+        val dexScraperIds = enabledScraperList.filter { it.type == RepositoryType.EXTERNAL_DEX }.map { it.id }
+        if (dexScraperIds.isNotEmpty()) withContext(pluginDispatcher) {
+            externalExtensionLoader.ensureExtractorsLoaded(dexScraperIds)
         }
 
         val results = enabledScraperList.map { scraper ->
@@ -677,6 +678,7 @@ class PluginManager @Inject constructor(
         episode: Int? = null,
         allowedProviderIds: Set<String>? = null
     ): Flow<Pair<ScraperInfo, List<LocalScraperResult>?>> = channelFlow {
+        if (tmdbId.toIntOrNull()?.let { it > 0 } != true) return@channelFlow
         val enabledList = enabledScrapers.first()
             .filter { it.supportsType(mediaType) }
             .filter { allowedProviderIds == null || "plugin_repo:${it.repositoryId?.takeIf(String::isNotBlank) ?: "default"}" in allowedProviderIds }
@@ -687,13 +689,10 @@ class PluginManager @Inject constructor(
 
         Log.d(TAG, "Streaming execution of ${enabledList.size} scrapers for $mediaType:$tmdbId")
 
-        // Preload all extractors from EXTERNAL_DEX repos before any scraper runs
+        // Preload only extensions explicitly enabled for this request, off the UI thread.
         val dexScraperIds = enabledList.filter { it.type == RepositoryType.EXTERNAL_DEX }.map { it.id }
-        if (dexScraperIds.isNotEmpty()) {
-            val allDexIds = dataStore.scrapers.first()
-                .filter { it.type == RepositoryType.EXTERNAL_DEX }
-                .map { it.id }
-            externalExtensionLoader.ensureExtractorsLoaded(allDexIds)
+        if (dexScraperIds.isNotEmpty()) withContext(pluginDispatcher) {
+            externalExtensionLoader.ensureExtractorsLoaded(dexScraperIds)
         }
 
         // Launch all scrapers concurrently within the channelFlow scope
@@ -704,6 +703,7 @@ class PluginManager @Inject constructor(
                     val results = executeScraperWithSingleFlight(scraper, tmdbId, mediaType, season, episode)
                     send(scraper to results)
                 } catch (e: Exception) {
+                    if (e is CancellationException) throw e
                     Log.w(TAG, "Scraper ${scraper.id} streaming failed: ${e.message}")
                     send(scraper to emptyList())
                 }
@@ -729,6 +729,7 @@ class PluginManager @Inject constructor(
             return try {
                 existing.await()
             } catch (e: Exception) {
+                if (e is CancellationException) throw e
                 emptyList()
             }
         }
@@ -746,6 +747,7 @@ class PluginManager @Inject constructor(
             try {
                 deferred.await()
             } catch (e: Exception) {
+                if (e is CancellationException) throw e
                 Log.e(TAG, "Scraper ${scraper.name} failed: ${e.message}")
                 emptyList()
             } finally {
@@ -826,6 +828,8 @@ class PluginManager @Inject constructor(
             results.map { it.copy(provider = scraper.name) }
 
         } catch (e: Exception) {
+
+            if (e is CancellationException) throw e
             Log.e(TAG, "Failed to execute scraper ${scraper.name}: ${e.message}", e)
             emptyList()
         }
@@ -855,6 +859,7 @@ class PluginManager @Inject constructor(
             Log.d(TAG, "DEX scraper ${scraper.name} returned ${results.size} results")
             results.map { it.copy(provider = scraper.name) }
         } catch (e: Exception) {
+            if (e is CancellationException) throw e
             Log.e(TAG, "Failed to execute DEX scraper ${scraper.name}: ${e.message}", e)
             emptyList()
         }
@@ -874,16 +879,13 @@ class PluginManager @Inject constructor(
         diagnostics.addStep("Scraper: ${scraper.name} (type=${scraper.type})")
 
         // Use a popular movie for testing (The Matrix - 603)
-        val testTmdbId = "603"
-        val testMediaType = if (scraper.supportsType("movie")) "movie" else "series"
+        val testMediaType = if (scraper.supportsType("movie")) "movie" else "tv"
+        val testTmdbId = if (testMediaType == "movie") "603" else "1396"
         diagnostics.addStep("Test: TMDB $testTmdbId ($testMediaType)")
 
-        // Preload extractors from ALL .cs3 files in the same repo(s)
-        if (scraper.type == RepositoryType.EXTERNAL_DEX) {
-            val allDexIds = dataStore.scrapers.first()
-                .filter { it.type == RepositoryType.EXTERNAL_DEX }
-                .map { it.id }
-            externalExtensionLoader.ensureExtractorsLoaded(allDexIds, diagnostics)
+        // Testing is an explicit execution of this one extension.
+        if (scraper.type == RepositoryType.EXTERNAL_DEX && !scraper.manifestEnabled) {
+            return Result.failure(Exception("Extension is unavailable in its repository"))
         }
 
         val testSeason = if (testMediaType == "movie") null else 1
@@ -892,9 +894,11 @@ class PluginManager @Inject constructor(
         return try {
             val results = when (scraper.type) {
                 RepositoryType.EXTERNAL_DEX -> {
-                    externalExtensionRunner.executeWithDiagnostics(
-                        scraper.id, testTmdbId, testMediaType, testSeason, testEpisode, diagnostics
-                    )
+                    withContext(pluginDispatcher) {
+                        externalExtensionRunner.executeWithDiagnostics(
+                            scraper.id, testTmdbId, testMediaType, testSeason, testEpisode, diagnostics
+                        )
+                    }
                 }
                 RepositoryType.JS_PLUGIN -> {
                     diagnostics.addStep("Executing JS scraper...")
@@ -904,6 +908,7 @@ class PluginManager @Inject constructor(
             diagnostics.addStep("Result: ${results.size} streams")
             Result.success(results to diagnostics)
         } catch (e: Exception) {
+            if (e is CancellationException) throw e
             diagnostics.addStep("Exception: ${e.javaClass.simpleName}: ${e.message}")
             Result.success(emptyList<LocalScraperResult>() to diagnostics)
         }
@@ -927,6 +932,8 @@ class PluginManager @Inject constructor(
             }
 
         } catch (e: Exception) {
+
+            if (e is CancellationException) throw e
             Log.e(TAG, "Error fetching manifest: ${e.message}", e)
             null
         }
@@ -1030,6 +1037,8 @@ class PluginManager @Inject constructor(
                 Log.d(TAG, "Downloaded scraper: ${info.name}")
 
             } catch (e: Exception) {
+
+                if (e is CancellationException) throw e
                 Log.e(TAG, "Error downloading scraper ${info.name}: ${e.message}", e)
             }
         }
@@ -1045,8 +1054,9 @@ class PluginManager @Inject constructor(
     private suspend fun downloadDexExtensions(
         repoId: String,
         plugins: List<ExternalPluginEntry>
-    ) = withContext(Dispatchers.IO) {
+    ): Int = withContext(Dispatchers.IO) {
         val existingScrapers = dataStore.scrapers.first().toMutableList()
+        val oldById = existingScrapers.filter { it.repositoryId == repoId }.associateBy { it.id }
         val downloadSemaphore = Semaphore(MAX_PARALLEL_DOWNLOADS)
         val newScrapers = java.util.Collections.synchronizedList(mutableListOf<ScraperInfo>())
 
@@ -1057,9 +1067,15 @@ class PluginManager @Inject constructor(
                     try {
                         val scraperId = "$repoId:${plugin.internalName}"
 
+                        val previous = oldById[scraperId]
+                        if (plugin.status != 1) {
+                            previous?.let { newScrapers.add(it.copy(enabled = false, manifestEnabled = false)) }
+                            return@withPermit
+                        }
                         val file = externalExtensionLoader.downloadExtension(scraperId, plugin.url)
                         if (file == null) {
                             Log.e(TAG, "Failed to download extension: ${plugin.name}")
+                            previous?.let(newScrapers::add)
                             return@withPermit
                         }
 
@@ -1078,8 +1094,10 @@ class PluginManager @Inject constructor(
                             version = plugin.version.toString(),
                             filename = plugin.url,
                             supportedTypes = supportedTypes,
-                            enabled = true,
-                            manifestEnabled = plugin.status == 1,
+                            // Native plugins execute code with the app's permissions.
+                            // Require explicit activation; preserve an existing user's choice.
+                            enabled = previous?.let { it.enabled && it.manifestEnabled } == true,
+                            manifestEnabled = true,
                             logo = plugin.iconUrl,
                             contentLanguage = emptyList(),
                             formats = null,
@@ -1089,6 +1107,7 @@ class PluginManager @Inject constructor(
                         newScrapers.add(scraper)
                         Log.d(TAG, "Downloaded DEX extension: ${plugin.name} (${file.length()} bytes)")
                     } catch (e: Exception) {
+                        if (e is CancellationException) throw e
                         Log.e(TAG, "Error downloading extension ${plugin.name}: ${e.message}", e)
                     }
                 }
@@ -1099,11 +1118,13 @@ class PluginManager @Inject constructor(
 
         // Merge new scrapers into existing list
         val newScraperIds = newScrapers.map { it.id }.toSet()
-        existingScrapers.removeAll { it.id in newScraperIds }
-        existingScrapers.addAll(newScrapers)
+        oldById.keys.filterNot { it in newScraperIds }.forEach(externalExtensionLoader::deleteExtension)
+        existingScrapers.removeAll { it.repositoryId == repoId }
+        existingScrapers.addAll(newScrapers.sortedBy { it.name.lowercase() })
         dataStore.saveScrapers(existingScrapers)
 
-        Log.d(TAG, "Downloaded ${newScrapers.size}/${plugins.size} extensions for repo $repoId")
+        Log.d(TAG, "Available ${newScrapers.size}/${plugins.size} extensions for repo $repoId")
+        newScrapers.size
     }
 
     suspend fun clearAllPlugins() {

@@ -243,7 +243,7 @@ class StreamIntegrationRepository @Inject constructor(
                             displayName = repo.name,
                             subtitle = if (repo.scraperCount > 0) "${repo.scraperCount} scrapers" else (repo.description ?: "Plugin Repository"),
                             type = StreamIntegrationType.PLUGINS,
-                            isEnabled = repo.enabled,
+                            isEnabled = repo.enabled && repoScrapers.any { it.enabled && it.manifestEnabled },
                             targetConfigId = "plugin_repo:${repo.id}"
                         )
                     )

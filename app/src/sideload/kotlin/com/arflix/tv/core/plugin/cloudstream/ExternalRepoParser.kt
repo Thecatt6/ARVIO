@@ -10,7 +10,9 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
+import kotlinx.coroutines.CancellationException
 import okhttp3.Request
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -53,7 +55,8 @@ class ExternalRepoParser @Inject constructor(
      */
     suspend fun tryParse(url: String, fallbackName: String? = null): ExternalRepoParseResult? = withContext(Dispatchers.IO) {
         val body = fetchBody(url) ?: return@withContext null
-        val trimmed = body.trim()
+        val baseUrl = body.url
+        val trimmed = body.text.trim()
 
         // Try as repo manifest (has "pluginLists" key)
         if (trimmed.contains("\"pluginLists\"")) {
@@ -64,18 +67,21 @@ class ExternalRepoParser @Inject constructor(
                     val allPlugins = coroutineScope {
                         manifest.pluginLists.map { listUrl ->
                             async {
-                                val resolvedUrl = resolveUrl(url, listUrl)
-                                fetchPluginList(resolvedUrl) ?: emptyList()
+                                val resolvedUrl = resolveUrl(baseUrl, listUrl) ?: return@async null
+                                fetchPluginList(resolvedUrl)
                             }
-                        }.awaitAll().flatten()
+                        }.awaitAll()
                     }
+                    // Do not treat a partially unavailable repository as an empty update.
+                    if (allPlugins.any { it == null }) return@withContext null
                     return@withContext ExternalRepoParseResult(
                         name = manifest.name,
                         description = manifest.description,
-                        plugins = allPlugins
+                        plugins = allPlugins.filterNotNull().flatten().distinctBy { it.internalName }
                     )
                 }
             } catch (e: Exception) {
+                if (e is CancellationException) throw e
                 Log.d(TAG, "Not a repo manifest: ${e.message}")
             }
         }
@@ -84,16 +90,17 @@ class ExternalRepoParser @Inject constructor(
         if (trimmed.startsWith("[")) {
             try {
                 val plugins = pluginListAdapter.fromJson(trimmed)
-                if (!plugins.isNullOrEmpty() && plugins.first().internalName.isNotBlank()) {
+                if (!plugins.isNullOrEmpty()) {
                     Log.d(TAG, "Parsed as direct plugins list: ${plugins.size} plugins")
                     val repoName = fallbackName ?: inferRepoName(url)
                     return@withContext ExternalRepoParseResult(
                         name = repoName,
                         description = null,
-                        plugins = plugins
+                        plugins = normalizeEntries(baseUrl, plugins)
                     )
                 }
             } catch (e: Exception) {
+                if (e is CancellationException) throw e
                 Log.d(TAG, "Not a direct plugins list: ${e.message}")
             }
         }
@@ -104,20 +111,18 @@ class ExternalRepoParser @Inject constructor(
     private suspend fun fetchPluginList(url: String): List<ExternalPluginEntry>? = withContext(Dispatchers.IO) {
         val body = fetchBody(url) ?: return@withContext null
         try {
-            val list = pluginListAdapter.fromJson(body.trim()) ?: return@withContext null
-            list.map { entry ->
-                entry.copy(
-                    url = resolveUrl(url, entry.url),
-                    iconUrl = entry.iconUrl?.let { resolveUrl(url, it) }
-                )
-            }
+            val list = pluginListAdapter.fromJson(body.text.trim()) ?: return@withContext null
+            normalizeEntries(body.url, list)
         } catch (e: Exception) {
+            if (e is CancellationException) throw e
             Log.e(TAG, "Failed to parse plugin list from $url: ${e.message}")
             null
         }
     }
 
-    private fun fetchBody(url: String): String? {
+    private data class FetchedBody(val text: String, val url: String)
+
+    private fun fetchBody(url: String): FetchedBody? {
         return try {
             val request = Request.Builder()
                 .url(url)
@@ -128,21 +133,31 @@ class ExternalRepoParser @Inject constructor(
                     Log.e(TAG, "HTTP ${response.code} for $url")
                     return null
                 }
-                response.body?.string()
+                val body = response.body ?: return null
+                // Avoid unbounded manifest reads from remote repositories.
+                val source = body.source()
+                if (source.request(2L * 1024 * 1024 + 1)) return null
+                FetchedBody(source.readUtf8(), response.request.url.toString())
             }
         } catch (e: Exception) {
+            if (e is CancellationException) throw e
             Log.e(TAG, "Failed to fetch $url: ${e.message}")
             null
         }
     }
 
-    private fun resolveUrl(baseUrl: String, relativeUrl: String): String {
-        if (relativeUrl.startsWith("http://") || relativeUrl.startsWith("https://")) {
-            return relativeUrl
-        }
-        val base = baseUrl.substringBeforeLast("/")
-        return "$base/$relativeUrl"
-    }
+    internal fun normalizeEntries(baseUrl: String, entries: List<ExternalPluginEntry>): List<ExternalPluginEntry> =
+        entries.mapNotNull { entry ->
+            val url = resolveUrl(baseUrl, entry.url) ?: return@mapNotNull null
+            if (!entry.internalName.matches(Regex("[A-Za-z0-9_.-]+")) ||
+                entry.internalName == "." || entry.internalName == ".." ||
+                entry.name.isBlank() || entry.url.isBlank()
+            ) return@mapNotNull null
+            entry.copy(url = url, iconUrl = entry.iconUrl?.let { resolveUrl(baseUrl, it) })
+        }.distinctBy { it.internalName }
+
+    private fun resolveUrl(baseUrl: String, relativeUrl: String): String? =
+        baseUrl.toHttpUrlOrNull()?.resolve(relativeUrl)?.toString()
 
     private fun inferRepoName(url: String): String {
         // Try to extract a meaningful name from the URL
