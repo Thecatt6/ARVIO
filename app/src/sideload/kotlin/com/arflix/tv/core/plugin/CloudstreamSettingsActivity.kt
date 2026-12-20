@@ -20,7 +20,10 @@ class CloudstreamSettingsActivity : AppCompatActivity() {
     @Inject lateinit var pluginManager: PluginManager
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        super.onCreate(savedInstanceState)
+        // Third-party fragments may have constructor arguments and a foreign classloader.
+        // Recreate settings from their callback instead of restoring those fragment instances.
+        super.onCreate(null)
+        PluginRuntimeHooks.onActivityCreate(this)
         val message = TextView(this).apply { setText(R.string.cs3_settings_loading) }
         val close = Button(this).apply {
             setText(R.string.back)
@@ -39,10 +42,15 @@ class CloudstreamSettingsActivity : AppCompatActivity() {
                 val callback = pluginManager.extensionSettings(id)
                 if (isFinishing || isDestroyed) return@launch
                 if (callback == null) {
+                    Log.i("Cs3Settings", "No settings callback available for $id")
                     message.setText(R.string.cs3_settings_unavailable)
                 } else {
                     message.setText(R.string.settings)
                     callback(this@CloudstreamSettingsActivity)
+                    // DialogFragment.show() normally commits asynchronously; execute now
+                    // so inflation/linkage failures reach the existing error handler.
+                    supportFragmentManager.executePendingTransactions()
+                    Log.d("Cs3Settings", "Settings callback completed for $id")
                 }
             } catch (e: CancellationException) {
                 throw e

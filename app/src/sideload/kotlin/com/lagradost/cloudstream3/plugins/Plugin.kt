@@ -20,10 +20,10 @@ open class Plugin {
     val registeredMainAPIs: List<MainAPI> get() = _registeredMainAPIs
     val registeredExtractorAPIs: List<ExtractorApi> get() = _registeredExtractorAPIs
 
-    /** Extensions can set this to provide a settings UI callback. No-op in ARVIO. */
+    /** Optional settings UI callback invoked in an AppCompat settings activity. */
     var openSettings: ((Context) -> Unit)? = null
 
-    /** Optional plugin resources. ARVIO does not host CloudStream-specific settings UI. */
+    /** Resource table loaded from the extension archive before load(). */
     var resources: android.content.res.Resources? = null
 
     /** Full file path to the plugin (matches BasePlugin's property). */

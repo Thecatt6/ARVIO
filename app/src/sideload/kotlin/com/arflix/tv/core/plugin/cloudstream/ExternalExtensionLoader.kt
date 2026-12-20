@@ -85,6 +85,16 @@ private class ReflectivePluginWrapper(private val foreignInstance: Any) : Plugin
         val extractorsBefore = extractorApis.toList()
 
         val clazz = foreignInstance.javaClass
+        resources?.let { extensionResources ->
+            try {
+                clazz.getMethod("setResources", android.content.res.Resources::class.java)
+                    .invoke(foreignInstance, extensionResources)
+            } catch (_: NoSuchMethodException) {
+                // Not every foreign plugin supports resource-backed settings.
+            } catch (e: Exception) {
+                Log.w(TAG, "Failed to inject foreign plugin resources", e)
+            }
+        }
         var loaded = false
 
         // Try load(Context) first
@@ -127,6 +137,16 @@ private class ReflectivePluginWrapper(private val foreignInstance: Any) : Plugin
             }
         } catch (e: Exception) {
             Log.w(TAG, "ReflectivePluginWrapper: load() failed: ${e.message}")
+        }
+
+        try {
+            @Suppress("UNCHECKED_CAST")
+            val callback = clazz.getMethod("getOpenSettings").invoke(foreignInstance) as? ((Context) -> Unit)
+            openSettings = callback
+        } catch (_: NoSuchMethodException) {
+            // Settings are optional.
+        } catch (e: Exception) {
+            Log.w(TAG, "Could not read foreign plugin settings callback", e)
         }
 
         // First try reading local registration lists (our Plugin pattern)
@@ -185,7 +205,38 @@ class ExternalExtensionLoader @Inject constructor(
     @Synchronized
     fun settingsCallback(scraperId: String): ((Context) -> Unit)? {
         loadExtension(scraperId)
-        return settingsCallbacks[scraperId]
+        val callback = settingsCallbacks[scraperId]
+        Log.d("Cs3Settings", "Settings requested for $scraperId: callback=${callback != null}")
+        return callback
+    }
+
+    /** Must be called before load() because extensions may capture their resources at load time. */
+    private fun prepareResources(plugin: Plugin, archive: File, diagnostics: TestDiagnostics? = null) {
+        try {
+            if (!ExtensionResources.hasResourceTable(archive)) return
+            plugin.resources = ExtensionResources.load(context, archive)
+            Log.d("Cs3Settings", "Loaded resources for ${archive.name}")
+            diagnostics?.addStep("Extension resources: loaded")
+        } catch (e: Exception) {
+            Log.w("Cs3Settings", "Resource loading failed for ${archive.name}", e)
+            diagnostics?.addStep("Extension resources: ${e.javaClass.simpleName}: ${e.message?.take(100)}")
+        } catch (e: LinkageError) {
+            Log.w("Cs3Settings", "Resource loading compatibility error for ${archive.name}", e)
+            diagnostics?.addStep("Extension resources: ${describeLoadFailure(e)}")
+        }
+    }
+
+    private fun retainSettings(scraperId: String, plugin: Plugin, diagnostics: TestDiagnostics? = null) {
+        val callback = plugin.openSettings
+        if (callback != null) settingsCallbacks[scraperId] = callback
+        else settingsCallbacks.remove(scraperId)
+        val status = when {
+            callback == null -> "not provided"
+            plugin.resources == null -> "callback registered (no loaded resource table)"
+            else -> "callback and resources ready"
+        }
+        Log.d("Cs3Settings", "$scraperId: $status")
+        diagnostics?.addStep("Extension settings: $status")
     }
 
     /** Cache of loaded MainAPI instances by scraper ID */
@@ -306,6 +357,7 @@ class ExternalExtensionLoader @Inject constructor(
             }
 
             plugin.filename = dexFile.absolutePath
+            prepareResources(plugin, dexFile)
 
             // Ensure global stubs are initialized for extensions
             extractorRegistry.installGlobal()
@@ -329,8 +381,8 @@ class ExternalExtensionLoader @Inject constructor(
                 }
             }
 
-            // Register any extractors the plugin provides
-            plugin.openSettings?.let { settingsCallbacks[scraperId] = it }
+            // Register any extractors and settings callback the plugin provides.
+            retainSettings(scraperId, plugin)
             extractorRegistry.registerAll(plugin.registeredExtractorAPIs)
 
             var apis = plugin.registeredMainAPIs
@@ -475,6 +527,7 @@ class ExternalExtensionLoader @Inject constructor(
             diagnostics.addStep("Plugin: ${plugin.javaClass.simpleName}, sameBaseClass=$sameClass, isWrapper=${plugin is ReflectivePluginWrapper}")
 
             plugin.filename = dexFile.absolutePath
+            prepareResources(plugin, dexFile, diagnostics)
             extractorRegistry.installGlobal()
 
             val activity = AcraApplication.getActivity()
@@ -487,7 +540,7 @@ class ExternalExtensionLoader @Inject constructor(
                 diagnostics.addStep("load() ERROR: ${describeLoadFailure(e)}")
             }
 
-            plugin.openSettings?.let { settingsCallbacks[scraperId] = it }
+            retainSettings(scraperId, plugin, diagnostics)
             extractorRegistry.registerAll(plugin.registeredExtractorAPIs)
 
             var apis = plugin.registeredMainAPIs
