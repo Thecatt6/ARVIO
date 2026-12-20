@@ -82,6 +82,10 @@ class PluginViewModel @Inject constructor(
         }
     }
 
+    fun openExtensionSettings(context: Context, scraperId: String) {
+        pluginManager.launchExtensionSettings(context, scraperId)
+    }
+
     fun onEvent(event: PluginUiEvent) {
         when (event) {
             is PluginUiEvent.AddRepository -> addRepository(event.url)

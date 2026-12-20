@@ -868,6 +868,17 @@ class PluginManager @Inject constructor(
     /**
      * Test a scraper with sample data, returning results along with diagnostic steps.
      */
+    suspend fun extensionSettings(scraperId: String): ((android.content.Context) -> Unit)? {
+        val scraper = dataStore.scrapers.first().find { it.id == scraperId } ?: return null
+        if (!scraper.enabled || !scraper.manifestEnabled || scraper.type != RepositoryType.EXTERNAL_DEX) return null
+        return withContext(pluginDispatcher) { externalExtensionLoader.settingsCallback(scraperId) }
+    }
+
+    fun launchExtensionSettings(context: android.content.Context, scraperId: String) {
+        context.startActivity(android.content.Intent(context, CloudstreamSettingsActivity::class.java)
+            .putExtra(CloudstreamSettingsActivity.EXTRA_SCRAPER_ID, scraperId))
+    }
+
     suspend fun testScraper(scraperId: String): Result<Pair<List<LocalScraperResult>, TestDiagnostics>> {
         val diagnostics = TestDiagnostics()
         val scraper = dataStore.scrapers.first().find { it.id == scraperId }

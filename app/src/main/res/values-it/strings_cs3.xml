@@ -4,4 +4,7 @@
     <string name="cs3_working">Aggiornamento dei repository dei plugin…</string>
     <string name="cs3_test">Testa estensione</string>
     <string name="cs3_testing">Test dell’estensione in corso…</string>
+    <string name="cs3_settings_loading">Caricamento delle impostazioni dell’estensione…</string>
+    <string name="cs3_settings_unavailable">Questa estensione non dispone di impostazioni accessibili.</string>
+    <string name="cs3_settings_failed">Le impostazioni di questa estensione non sono compatibili con ARVIO.</string>
 </resources>

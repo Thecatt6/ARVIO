@@ -106,7 +106,7 @@ class ExternalExtensionRunner @Inject constructor(
             apis.flatMap { api ->
                 diagnostics.addStep("Executing provider: ${api.name}")
                 val result = try {
-                    executeInternal(api, tmdbId, mediaType, season, episode)
+                    executeInternal(api, tmdbId, mediaType, season, episode, diagnostics)
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
@@ -342,12 +342,13 @@ class ExternalExtensionRunner @Inject constructor(
         tmdbId: String,
         mediaType: String,
         season: Int?,
-        episode: Int?
+        episode: Int?,
+        diagnostics: TestDiagnostics? = null
     ): List<LocalScraperResult> {
         if (api is TmdbProvider) {
             return executeTmdbProvider(api, tmdbId, mediaType, season, episode)
         }
-        return executeSearchBased(api, tmdbId, mediaType, season, episode)
+        return executeSearchBased(api, tmdbId, mediaType, season, episode, diagnostics)
     }
 
     /**
@@ -476,19 +477,26 @@ class ExternalExtensionRunner @Inject constructor(
         tmdbId: String,
         mediaType: String,
         season: Int?,
-        episode: Int?
+        episode: Int?,
+        diagnostics: TestDiagnostics? = null
     ): List<LocalScraperResult> {
         val contentType = when (mediaType.lowercase()) {
             "movie" -> ContentType.MOVIE
             else -> ContentType.SERIES
         }
+        diagnostics?.addStep("Fetching TMDB metadata…")
         val enrichment = tmdbMetadataService.fetchEnrichment(tmdbId, contentType)
         if (enrichment == null) {
+            diagnostics?.addStep("TMDB metadata unavailable")
             Log.e(TAG, "Failed to fetch TMDB enrichment for $tmdbId")
             return emptyList()
         }
 
-        val title = enrichment.localizedTitle ?: return emptyList()
+        val title = enrichment.localizedTitle ?: run {
+            diagnostics?.addStep("TMDB returned no title")
+            return emptyList()
+        }
+        diagnostics?.addStep("TMDB title: $title")
         val year = enrichment.releaseInfo?.take(4)?.toIntOrNull()
 
         // Build candidate titles for multi-language matching: primary localized title,
@@ -548,6 +556,7 @@ class ExternalExtensionRunner @Inject constructor(
             }
         }
 
+        diagnostics?.addStep("Search results: ${searchResults?.size ?: 0}; unreachable=$hostDead, unsupported=$unsupported")
         if (searchResults.isNullOrEmpty()) {
             when {
                 hostDead -> Log.w(TAG, "SearchBased ${api.name}: host unreachable, skipping (primary=\"$title\")")

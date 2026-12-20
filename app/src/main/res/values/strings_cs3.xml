@@ -4,4 +4,7 @@
     <string name="cs3_working">Updating plugin repositories…</string>
     <string name="cs3_test">Test extension</string>
     <string name="cs3_testing">Testing extension…</string>
+    <string name="cs3_settings_loading">Loading extension settings…</string>
+    <string name="cs3_settings_unavailable">This extension has no available settings.</string>
+    <string name="cs3_settings_failed">This extension uses settings that are not compatible with ARVIO.</string>
 </resources>

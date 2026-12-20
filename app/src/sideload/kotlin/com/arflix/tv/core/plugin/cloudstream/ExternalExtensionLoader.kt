@@ -179,6 +179,15 @@ class ExternalExtensionLoader @Inject constructor(
         .followRedirects(true)
         .build()
 
+    /** Settings callbacks are retained only for currently loaded extensions. */
+    private val settingsCallbacks = ConcurrentHashMap<String, (Context) -> Unit>()
+
+    @Synchronized
+    fun settingsCallback(scraperId: String): ((Context) -> Unit)? {
+        loadExtension(scraperId)
+        return settingsCallbacks[scraperId]
+    }
+
     /** Cache of loaded MainAPI instances by scraper ID */
     private val apiCache = ConcurrentHashMap<String, List<MainAPI>>()
 
@@ -321,6 +330,7 @@ class ExternalExtensionLoader @Inject constructor(
             }
 
             // Register any extractors the plugin provides
+            plugin.openSettings?.let { settingsCallbacks[scraperId] = it }
             extractorRegistry.registerAll(plugin.registeredExtractorAPIs)
 
             var apis = plugin.registeredMainAPIs
@@ -474,10 +484,10 @@ class ExternalExtensionLoader @Inject constructor(
             } catch (e: Exception) {
                 diagnostics.addStep("load() FAILED: ${e.javaClass.simpleName}: ${e.message?.take(120)}")
             } catch (e: Error) {
-                val missing = extractMissingClassName(e)
-                diagnostics.addStep("load() ERROR: ${missing ?: e.message?.take(120)}")
+                diagnostics.addStep("load() ERROR: ${describeLoadFailure(e)}")
             }
 
+            plugin.openSettings?.let { settingsCallbacks[scraperId] = it }
             extractorRegistry.registerAll(plugin.registeredExtractorAPIs)
 
             var apis = plugin.registeredMainAPIs
@@ -573,6 +583,7 @@ class ExternalExtensionLoader @Inject constructor(
 
     @Synchronized
     fun clearAllExtensions() {
+        settingsCallbacks.clear()
         apiCache.clear()
         classLoaderCache.clear()
         extractorPreloadedIds.clear()
@@ -586,6 +597,7 @@ class ExternalExtensionLoader @Inject constructor(
 
     @Synchronized
     fun evictCache(scraperId: String) {
+        settingsCallbacks.remove(scraperId)
         val cached = apiCache.remove(scraperId).orEmpty()
         val loader = classLoaderCache.remove(scraperId)
         extractorPreloadedIds.remove(scraperId)
@@ -609,9 +621,14 @@ class ExternalExtensionLoader @Inject constructor(
     }
 
     private fun extractMissingClassName(e: Error): String? {
-        val msg = e.message ?: return null
-        val match = Regex("""(?:L?)([\w/.]+)(?:;)?""").find(msg)
-        return match?.groupValues?.get(1)?.replace('/', '.')
+        val missing = generateSequence<Throwable>(e) { it.cause?.takeUnless { cause -> cause === it } }
+            .take(8)
+            .firstOrNull { it is NoClassDefFoundError || it is ClassNotFoundException }
+            ?: return null
+        val message = missing.message.orEmpty()
+        return (Regex("""L([\w/$]+);""").find(message)?.groupValues?.get(1)
+            ?: Regex("""(?:[\w$]+[./])+[\w$]+""").find(message)?.value)
+            ?.replace('/', '.')
     }
 
     private fun describeLoadFailure(error: Throwable): String =

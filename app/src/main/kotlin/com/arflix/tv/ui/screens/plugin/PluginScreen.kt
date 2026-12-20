@@ -84,6 +84,7 @@ fun PluginScreen(
     val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
     val sectionNavKey = if (isRtl) Key.DirectionRight else Key.DirectionLeft
     val isMobile = LocalDeviceType.current.isTouchDevice()
+    val pluginContext = LocalContext.current
 
     val repositories = uiState.repositories
     val scrapers = uiState.scrapers
@@ -91,7 +92,11 @@ fun PluginScreen(
     // Each repository gets refresh and remove slots; each scraper gets its own toggle.
     val repositorySlots = repositories.size * 2
     val scraperStartIndex = 1 + repositorySlots
-    val scrapersCount = if (scrapers.isEmpty()) 1 else scrapers.size * 2
+    val scraperSlots = scrapers.flatMap { scraper ->
+        listOf(scraper to 0, scraper to 1) +
+            if (scraper.type == RepositoryType.EXTERNAL_DEX) listOf(scraper to 2) else emptyList()
+    }
+    val scrapersCount = if (scrapers.isEmpty()) 1 else scraperSlots.size
     val totalItems = scraperStartIndex + scrapersCount + 1
 
     LaunchedEffect(totalItems) {
@@ -119,10 +124,12 @@ fun PluginScreen(
                 in scraperStartIndex until (scraperStartIndex + scrapersCount) -> {
                     if (scrapers.isNotEmpty()) {
                         val offset = enterTrigger - scraperStartIndex
-                        val scraper = scrapers[offset / 2]
-                        if (offset % 2 == 0) {
+                        val (scraper, action) = scraperSlots[offset]
+                        if (action == 0) {
                             viewModel.onEvent(PluginUiEvent.ToggleScraper(scraper.id, !scraper.enabled))
-                        } else if (scraper.enabled && scraper.manifestEnabled && !uiState.isTesting) {
+                        } else if (action == 2 && scraper.enabled && scraper.manifestEnabled) {
+                            viewModel.openExtensionSettings(pluginContext, scraper.id)
+                        } else if (action == 1 && scraper.enabled && scraper.manifestEnabled && !uiState.isTesting) {
                             viewModel.onEvent(PluginUiEvent.TestScraper(scraper.id))
                         }
                     }
@@ -228,9 +235,20 @@ fun PluginScreen(
                             value = stringResource(R.string.cs3_test),
                             enabled = scraper.enabled && scraper.manifestEnabled && !uiState.isTesting,
                             isFocused = false,
-                            showDivider = idx < scrapers.lastIndex,
+                            showDivider = idx < scrapers.lastIndex || scraper.type == RepositoryType.EXTERNAL_DEX,
                             onClick = { viewModel.onEvent(PluginUiEvent.TestScraper(scraper.id)) }
                         )
+                        if (scraper.type == RepositoryType.EXTERNAL_DEX) {
+                            MobileSettingsRow(
+                                icon = Icons.Default.Extension,
+                                title = scraper.name,
+                                value = stringResource(R.string.settings),
+                                enabled = scraper.enabled && scraper.manifestEnabled,
+                                isFocused = false,
+                                showDivider = idx < scrapers.lastIndex,
+                                onClick = { viewModel.openExtensionSettings(pluginContext, scraper.id) }
+                            )
+                        }
                     }
                 }
             }
@@ -370,7 +388,7 @@ fun PluginScreen(
                 )
             } else {
                 scrapers.forEachIndexed { idx, scraper ->
-                    val slotIndex = scraperStartIdx + idx * 2
+                    val slotIndex = scraperStartIdx + scraperSlots.indexOf(scraper to 0)
                     FocusableSettingsToggleRow(
                         index = slotIndex,
                         focusedIndex = focusedIndex,
@@ -391,6 +409,20 @@ fun PluginScreen(
                             }
                         }
                     )
+                    if (scraper.type == RepositoryType.EXTERNAL_DEX) {
+                        FocusableSettingsRow(
+                            index = slotIndex + 2,
+                            focusedIndex = focusedIndex,
+                            icon = Icons.Default.Extension,
+                            title = scraper.name,
+                            value = stringResource(R.string.settings),
+                            onClick = {
+                                if (scraper.enabled && scraper.manifestEnabled) {
+                                    viewModel.openExtensionSettings(pluginContext, scraper.id)
+                                }
+                            }
+                        )
+                    }
                     Spacer(modifier = Modifier.height(12.dp))
                 }
             }

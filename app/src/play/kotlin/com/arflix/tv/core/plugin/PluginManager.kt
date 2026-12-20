@@ -77,6 +77,8 @@ class PluginManager @Inject constructor() {
         episode: Int?
     ): List<LocalScraperResult> = emptyList()
 
+    fun launchExtensionSettings(context: android.content.Context, scraperId: String) = Unit
+
     suspend fun testScraper(scraperId: String): Result<Pair<List<LocalScraperResult>, TestDiagnostics>> {
         return Result.failure(Exception("Plugins are not supported in this version"))
     }
