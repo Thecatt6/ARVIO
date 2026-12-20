@@ -38,6 +38,18 @@ class TraktActivationUrlTest {
     }
 
     @Test
+    fun newAuthHostUsesServerVerificationUrlUnchanged() {
+        assertEquals(
+            "https://auth.trakt.tv/activate",
+            traktActivationUrl("https://auth.trakt.tv/activate", "AB12CD34")
+        )
+        assertEquals(
+            "https://auth.trakt.tv/activate?code=AB12CD34",
+            traktActivationUrl("https://auth.trakt.tv/activate?code=AB12CD34", "AB12CD34")
+        )
+    }
+
+    @Test
     fun returnsEmptyStringWhenVerificationUrlIsMissing() {
         assertEquals("", traktActivationUrl("", "AB12CD34"))
     }

@@ -163,6 +163,8 @@ The debug APK is written to `app/build/outputs/apk/sideload/debug/`. For an x86/
 
 Use your own TMDB, Trakt, SIMKL, Telegram and other application credentials for the integrations you test. Placeholder values do not provide working authentication. Cloud/auth features also require appropriate backend configuration. Keep `secrets.properties`, keystores and signing credentials out of Git.
 
+For Android Trakt tracking, register your app at [Trakt Developer](https://developer.trakt.tv/docs/create-an-app) and set `TRAKT_CLIENT_ID` in `secrets.properties`. The Android app uses device-code authorization on `auth.trakt.tv`, while tracking data remains on `api.trakt.tv`. The native APK no longer embeds or requires `TRAKT_CLIENT_SECRET`. Connect the same Trakt account on each device; each device gets its own refresh token. Accounts using old tokens that Trakt can no longer renew must be connected again once.
+
 **Test on an emulator or dedicated device.** Ordinary debug builds use the production package ID but a different signing key, so they cannot update an official signed installation. Do not uninstall a user's app just to install a debug build.
 
 <details>

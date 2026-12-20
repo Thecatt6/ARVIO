@@ -40,6 +40,7 @@ object Constants {
     // API base URLs.
     const val TMDB_BASE_URL = "https://api.themoviedb.org/3/"
     const val TRAKT_API_URL = "https://api.trakt.tv/"
+    const val TRAKT_AUTH_URL = "https://auth.trakt.tv/"
     const val SIMKL_BASE_URL = "https://api.simkl.com/"
     // MDBList is an optional per-profile tracking and ratings integration. Auth is a static
     // API key passed as an `?apikey=` query parameter (no OAuth), so no client
@@ -55,8 +56,6 @@ object Constants {
     // Function proxies so these values do not have to be shipped in the client.
     val TMDB_API_KEY: String get() = usableSecret(BuildConfig.TMDB_API_KEY)
     val TRAKT_CLIENT_ID: String get() = usableSecret(BuildConfig.TRAKT_CLIENT_ID)
-    val TRAKT_CLIENT_SECRET: String
-        get() = usableSecret(BuildConfig.TRAKT_CLIENT_SECRET)
     val SIMKL_CLIENT_ID: String get() = usableSecret(BuildConfig.SIMKL_CLIENT_ID)
     val SIMKL_V2_CLIENT_ID: String get() = usableSecret(BuildConfig.SIMKL_V2_CLIENT_ID)
     val MDBLIST_CLIENT_ID: String get() = usableSecret(BuildConfig.MDBLIST_CLIENT_ID)
