@@ -3,6 +3,6 @@
         <activity
             android:name="com.arflix.tv.core.plugin.CloudstreamSettingsActivity"
             android:exported="false"
-            android:theme="@style/Theme.ArflixTV.Mobile" />
+            android:theme="@style/Theme.ArflixTV.CloudstreamSettings" />
     </application>
 </manifest>

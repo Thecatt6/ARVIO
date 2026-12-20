@@ -558,6 +558,7 @@ ksp {
     implementation("org.nanohttpd:nanohttpd:2.3.1")
 
     // Plugin system dependencies (Sideload flavor only)
+    add("sideloadImplementation", "com.google.android.material:material:1.14.0") // Native extension settings dialogs
     add("sideloadImplementation", files("libs/quickjs-kt-android-1.0.5-arvio.aar"))
     add("sideloadImplementation", "com.fasterxml.jackson.core:jackson-databind:2.17.0")
     add("sideloadImplementation", "com.fasterxml.jackson.module:jackson-module-kotlin:2.17.0")

@@ -485,6 +485,11 @@ class ExternalExtensionRunner @Inject constructor(
             else -> ContentType.SERIES
         }
         diagnostics?.addStep("Fetching TMDB metadata…")
+        tmdbMetadataService.configurationProblem()?.let {
+            diagnostics?.addStep(it)
+            Log.w(TAG, it)
+            return emptyList()
+        }
         val enrichment = tmdbMetadataService.fetchEnrichment(tmdbId, contentType)
         if (enrichment == null) {
             diagnostics?.addStep("TMDB metadata unavailable")
