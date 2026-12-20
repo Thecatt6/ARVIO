@@ -267,6 +267,7 @@ class MainActivity : ComponentActivity() {
         }
 
         super.onCreate(savedInstanceState)
+        com.arflix.tv.core.runtime.PluginRuntimeHooks.onActivityCreate(this)
         if (BuildConfig.PARTNER_MANAGEMENT_ENABLED) {
             lifecycleScope.launch {
                 repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.STARTED) {
@@ -546,6 +547,7 @@ class MainActivity : ComponentActivity() {
         // Compose may have rebuilt its view; keep it from tracking semantics for services that cannot read them.
         window.decorView.post { com.arflix.tv.ui.ComposeAccessibilityGate.install(window.decorView) }
         super.onResume()
+        com.arflix.tv.core.runtime.PluginRuntimeHooks.onActivityCreate(this)
         // Signalled from here, not from a screen: the app can return to the
         // foreground on any destination — a TV woken in the morning resumes onto
         // whatever was left on display — and a Home-scoped observer would never
@@ -601,6 +603,7 @@ class MainActivity : ComponentActivity() {
     override fun onDestroy() {
         jankStats?.isTrackingEnabled = false
         jankStats = null
+        com.arflix.tv.core.runtime.PluginRuntimeHooks.onActivityDestroy(this)
         super.onDestroy()
     }
 

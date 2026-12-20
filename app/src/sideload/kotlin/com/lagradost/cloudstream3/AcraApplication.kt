@@ -5,9 +5,9 @@ import android.content.Context
 import java.lang.ref.WeakReference
 
 object AcraApplication {
-    var context: Context? = null
+    @Volatile var context: Context? = null
 
-    private var currentActivity: WeakReference<Activity>? = null
+    @Volatile private var currentActivity: WeakReference<Activity>? = null
 
     fun setActivity(activity: Activity?) {
         currentActivity = if (activity != null) WeakReference(activity) else null

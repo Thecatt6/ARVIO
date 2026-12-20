@@ -23,6 +23,9 @@ open class Plugin {
     /** Extensions can set this to provide a settings UI callback. No-op in ARVIO. */
     var openSettings: ((Context) -> Unit)? = null
 
+    /** Optional plugin resources. ARVIO does not host CloudStream-specific settings UI. */
+    var resources: android.content.res.Resources? = null
+
     /** Full file path to the plugin (matches BasePlugin's property). */
     var filename: String? = null
 

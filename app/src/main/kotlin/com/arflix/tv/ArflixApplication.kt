@@ -145,6 +145,7 @@ class ArflixApplication : Application(), Configuration.Provider, ImageLoaderFact
         super.onCreate()
         instance = this
         if (crashProcess) return
+        com.arflix.tv.core.runtime.PluginRuntimeHooks.onApplicationCreate(this)
 
         // Initialize global DNS provider and user agent from DataStore before network calls.
         appScope.launch(Dispatchers.IO) {

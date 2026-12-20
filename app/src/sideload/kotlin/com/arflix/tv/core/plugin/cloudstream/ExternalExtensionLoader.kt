@@ -289,6 +289,7 @@ class ExternalExtensionLoader @Inject constructor(
             } catch (_: Exception) {}
 
             // Find and instantiate the plugin class
+            AcraApplication.context = context.applicationContext
             val plugin = findAndLoadPlugin(classLoader, dexFile)
             if (plugin == null) {
                 Log.e(TAG, "No @CloudstreamPlugin class found in $scraperId")
@@ -298,7 +299,6 @@ class ExternalExtensionLoader @Inject constructor(
             plugin.filename = dexFile.absolutePath
 
             // Ensure global stubs are initialized for extensions
-            AcraApplication.context = context
             extractorRegistry.installGlobal()
 
             // Call load() to trigger registerMainAPI() calls.
@@ -454,9 +454,10 @@ class ExternalExtensionLoader @Inject constructor(
                 diagnostics.addStep("WARNING: DEX contains its own Plugin class!")
             }
 
-            val plugin = findAndLoadPlugin(classLoader, dexFile)
+            AcraApplication.context = context.applicationContext
+            val plugin = findAndLoadPlugin(classLoader, dexFile, diagnostics)
             if (plugin == null) {
-                diagnostics.addStep("No @CloudstreamPlugin found in DEX")
+                diagnostics.addStep("No compatible plugin entry point could be instantiated")
                 return emptyList()
             }
 
@@ -464,7 +465,6 @@ class ExternalExtensionLoader @Inject constructor(
             diagnostics.addStep("Plugin: ${plugin.javaClass.simpleName}, sameBaseClass=$sameClass, isWrapper=${plugin is ReflectivePluginWrapper}")
 
             plugin.filename = dexFile.absolutePath
-            AcraApplication.context = context
             extractorRegistry.installGlobal()
 
             val activity = AcraApplication.getActivity()
@@ -614,7 +614,16 @@ class ExternalExtensionLoader @Inject constructor(
         return match?.groupValues?.get(1)?.replace('/', '.')
     }
 
-    private fun findAndLoadPlugin(classLoader: DexClassLoader, cs3File: File): Plugin? {
+    private fun describeLoadFailure(error: Throwable): String =
+        generateSequence(error) { it.cause?.takeUnless { cause -> cause === it } }
+            .take(8)
+            .joinToString(" -> ") { "${it.javaClass.simpleName}: ${it.message.orEmpty().take(180)}" }
+
+    private fun findAndLoadPlugin(
+        classLoader: DexClassLoader,
+        cs3File: File,
+        diagnostics: TestDiagnostics? = null
+    ): Plugin? {
         val pluginClassName = readPluginClassNameFromZip(cs3File)
         if (pluginClassName != null) {
             try {
@@ -631,8 +640,10 @@ class ExternalExtensionLoader @Inject constructor(
                 Log.w(TAG, "Class $pluginClassName is not a Plugin and has no plugin methods")
             } catch (e: Exception) {
                 Log.e(TAG, "Failed to load manifest class $pluginClassName: ${e.message}", e)
+                diagnostics?.addStep("Manifest entry $pluginClassName failed: ${describeLoadFailure(e)}")
             } catch (e: Error) {
                 Log.e(TAG, "Linkage error loading manifest class $pluginClassName: ${e.message}", e)
+                diagnostics?.addStep("Manifest entry $pluginClassName failed: ${describeLoadFailure(e)}")
             }
         }
 
