@@ -6,6 +6,7 @@ import com.dokar.quickjs.binding.function
 import com.dokar.quickjs.quickJs
 import java.net.Inet4Address
 import java.net.InetAddress
+import java.net.UnknownHostException
 import okhttp3.Dns
 import com.google.gson.Gson
 import com.google.gson.GsonBuilder
@@ -68,6 +69,32 @@ class PluginRuntime @Inject constructor() {
             }
         })
         .build()
+
+    // Strict fetch mode for providers which explicitly disallow redirects.
+    private val noRedirectClient = httpClient.newBuilder()
+        .followRedirects(false)
+        .followSslRedirects(false)
+        .build()
+
+    private val publicProviderClient = noRedirectClient.newBuilder()
+        .connectionPool(okhttp3.ConnectionPool())
+        .dns(object : Dns {
+            override fun lookup(hostname: String): List<InetAddress> {
+                val addresses = Dns.SYSTEM.lookup(hostname)
+                if (addresses.isEmpty() || addresses.any { !isPublicProviderAddress(it) }) {
+                    throw UnknownHostException("Non-public provider address")
+                }
+                return addresses
+            }
+        })
+        .callTimeout(10, TimeUnit.SECONDS)
+        .build()
+
+    // Log only origins, never request query strings, tokens or response bodies.
+    private fun logOrigin(raw: String): String = runCatching {
+        val url = URL(raw)
+        "${url.protocol}://${url.host}"
+    }.getOrDefault("<invalid URL>")
 
     // Pre-compiled regex for :contains() selector conversion
     private val containsRegex = Regex(""":contains\(["']([^"']+)["']\)""")
@@ -204,10 +231,12 @@ class PluginRuntime @Inject constructor() {
                         val method = args.getOrNull(1)?.toString() ?: "GET"
                         val headersJson = args.getOrNull(2)?.toString() ?: "{}"
                         val body = args.getOrNull(3)?.toString() ?: ""
+                        val rejectRedirect = args.getOrNull(4)?.toString() == "error"
+                        val publicOnly = args.getOrNull(5)?.toString() == "true"
                         try {
-                            performNativeFetchSync(url, method, headersJson, body, inFlightCalls)
+                            performNativeFetchSync(url, method, headersJson, body, inFlightCalls, rejectRedirect, publicOnly)
                         } catch (t: Throwable) {
-                            Log.e(TAG, "Sync fetch bridge error for $method $url: ${t.message}")
+                            Log.e(TAG, "Sync fetch bridge error for $method ${logOrigin(url)}: ${t.javaClass.simpleName}")
                             gson.toJson(
                                 mapOf(
                                     "ok" to false,
@@ -422,9 +451,11 @@ class PluginRuntime @Inject constructor() {
         method: String,
         headersJson: String,
         body: String,
-        inFlightCalls: MutableSet<Call>
+        inFlightCalls: MutableSet<Call>,
+        rejectRedirect: Boolean,
+        publicOnly: Boolean
     ): String {
-        Log.d(TAG, "Fetch Sync: $method $url body=${body.take(200)}")
+        Log.d(TAG, "Fetch Sync: $method ${logOrigin(url)}")
         val headers = mutableMapOf<String, String>()
         try {
             val headersMap = gson.fromJson(headersJson, Map::class.java)
@@ -462,7 +493,20 @@ class PluginRuntime @Inject constructor() {
         }
 
         val request = requestBuilder.build()
-        val call = httpClient.newCall(request)
+        if (publicOnly) {
+            val target = request.url
+            require(target.isHttps && target.username.isEmpty() && target.password.isEmpty() &&
+                target.host.contains('.') && target.host.any { it in 'a'..'z' } &&
+                !target.host.contains(':') && !target.host.endsWith(".local")) {
+                "Public HTTPS hostname required for strict fetch"
+            }
+        }
+        val client = when {
+            publicOnly -> publicProviderClient
+            rejectRedirect -> noRedirectClient
+            else -> httpClient
+        }
+        val call = client.newCall(request)
         inFlightCalls.add(call)
 
         try {
@@ -481,7 +525,7 @@ class PluginRuntime @Inject constructor() {
                         readAtMostBytes(decoded, MAX_FETCH_RESPONSE_BYTES)
                     }
                 } catch (e: Exception) {
-                    Log.w(TAG, "Failed to read/decode response body for $url: ${e.message}")
+                    Log.w(TAG, "Failed to read/decode response body for ${logOrigin(url)}: ${e.javaClass.simpleName}")
                     BoundedReadResult(ByteArray(0), false)
                 }
 
@@ -502,12 +546,12 @@ class PluginRuntime @Inject constructor() {
                     "truncated" to decodedRead.truncated
                 )
 
-                Log.d(TAG, "Fetch Sync result: ${httpResponse.code} ${httpResponse.message} url=$url bodyLen=${responseBody.length} bodyPreview=${responseBody.take(300)}")
+                Log.d(TAG, "Fetch Sync result: ${httpResponse.code} origin=${logOrigin(url)} bodyLen=${responseBody.length}")
                 return gson.toJson(result)
             }
         } catch (e: Exception) {
             inFlightCalls.remove(call)
-            Log.e(TAG, "Fetch Sync error: ${e.message}")
+            Log.e(TAG, "Fetch Sync error: ${e.javaClass.simpleName}")
             return gson.toJson(mapOf(
                 "ok" to false,
                 "status" to 0,
@@ -602,6 +646,8 @@ class PluginRuntime @Inject constructor() {
             }
 
             // Fetch implementation (async)
+            globalThis.ARVIO_FETCH_REDIRECT_ERROR = true;
+            globalThis.ARVIO_FETCH_PUBLIC_ONLY = true;
             var fetch = async function(url, options) {
                 options = options || {};
                 var method = (options.method || 'GET').toUpperCase();
@@ -620,8 +666,11 @@ class PluginRuntime @Inject constructor() {
                     headers['User-Agent'] = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36';
                 }
 
-                var result = await __native_fetch(url, method, JSON.stringify(headers), body);
+                var result = await __native_fetch(url, method, JSON.stringify(headers), body, options.redirect || 'follow', options.arvioPublicOnly === true);
                 var parsed = JSON.parse(result);
+                if (options.redirect === 'error' && parsed.status >= 300 && parsed.status < 400) {
+                    throw new TypeError('Redirect not allowed');
+                }
 
                 if (signal && signal.aborted) {
                     var postErr = new Error('The operation was aborted.');
