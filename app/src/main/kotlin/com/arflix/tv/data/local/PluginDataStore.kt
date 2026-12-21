@@ -16,6 +16,10 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import com.arflix.tv.domain.model.isLocalImport
+import com.arflix.tv.core.plugin.LocalPluginUpdateProtocol
 import java.io.File
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -45,6 +49,7 @@ class PluginDataStore @Inject constructor(
     private val pluginsEnabledKey = booleanPreferencesKey("plugins_enabled")
     private val groupStreamsByRepositoryKey = booleanPreferencesKey("group_streams_by_repository")
     private val scraperSettingsKey = stringPreferencesKey("scraper_settings")
+    private val localCodeMutex = Mutex()
 
     private val repoListType = Types.newParameterizedType(List::class.java, PluginRepository::class.java)
     private val scraperListType = Types.newParameterizedType(List::class.java, ScraperInfo::class.java)
@@ -90,12 +95,13 @@ class PluginDataStore @Inject constructor(
         }
     }
 
-    suspend fun saveRepositories(repos: List<PluginRepository>) {
-
-
-        val json = moshi.adapter<List<PluginRepository>>(repoListType).toJson(repos)
+    suspend fun saveRepositories(repos: List<PluginRepository>, preserveLocal: Boolean = false) {
         store().edit { prefs ->
-            prefs[repositoriesKey] = json
+            val adapter = moshi.adapter<List<PluginRepository>>(repoListType)
+            val actual = prefs[repositoriesKey]?.let { adapter.fromJson(it) }.orEmpty()
+            val next = if (preserveLocal) repos.filterNot { it.isLocalImport() || it.id.startsWith("local-") } +
+                actual.filter { it.isLocalImport() } else repos
+            prefs[repositoriesKey] = adapter.toJson(next)
         }
     }
 
@@ -112,32 +118,57 @@ class PluginDataStore @Inject constructor(
         }
     }
 
+    /** Commit metadata for an entire verified package, preserving current enable flags and settings. */
+    suspend fun commitLocalUpdate(expected: PluginRepository, replacement: PluginRepository,
+                                  newScrapers: List<ScraperInfo>, requireAuto: Boolean) {
+        store().edit { prefs ->
+            val repoAdapter = moshi.adapter<List<PluginRepository>>(repoListType)
+            val scraperAdapter = moshi.adapter<List<ScraperInfo>>(scraperListType)
+            val repos = prefs[repositoriesKey]?.let { repoAdapter.fromJson(it) }.orEmpty()
+            val old = repos.singleOrNull { it.id == expected.id } ?: error("Plugin removed")
+            require(old.isLocalImport() && old.url == expected.url && old.localUpdate == expected.localUpdate)
+            require(!requireAuto || old.autoUpdateLocal) { "Automatic updates disabled" }
+            val all = prefs[scrapersKey]?.let { scraperAdapter.fromJson(it) }.orEmpty()
+            val merged = LocalPluginUpdateProtocol.mergeUpdatedScrapers(all, old.id, newScrapers)
+            prefs[repositoriesKey] = repoAdapter.toJson(repos.map {
+                if (it.id == old.id) replacement.copy(autoUpdateLocal = old.autoUpdateLocal, enabled = old.enabled) else it
+            })
+            prefs[scrapersKey] = scraperAdapter.toJson(merged)
+        }
+    }
+
+    suspend fun setLocalAutoUpdate(repoId: String, enabled: Boolean) {
+        store().edit { prefs ->
+            val adapter = moshi.adapter<List<PluginRepository>>(repoListType)
+            val repos = prefs[repositoriesKey]?.let { adapter.fromJson(it) }.orEmpty()
+            require(repos.any { it.id == repoId && it.isLocalImport() && it.localUpdate != null })
+            prefs[repositoriesKey] = adapter.toJson(repos.map {
+                if (it.id == repoId) it.copy(autoUpdateLocal = enabled) else it
+            })
+        }
+    }
+
     suspend fun addRepository(repo: PluginRepository) {
-
-
-        val current = repositories.first().toMutableList()
-        current.removeAll { it.id == repo.id }
-        current.add(repo)
-        saveRepositories(current)
+        store().edit { prefs ->
+            val adapter = moshi.adapter<List<PluginRepository>>(repoListType)
+            val current = prefs[repositoriesKey]?.let { adapter.fromJson(it) }.orEmpty()
+            prefs[repositoriesKey] = adapter.toJson(current.filterNot { it.id == repo.id } + repo)
+        }
     }
 
     suspend fun removeRepository(repoId: String) {
-
-
-        val current = repositories.first().toMutableList()
-        current.removeAll { it.id == repoId }
-        saveRepositories(current)
+        store().edit { prefs ->
+            val adapter = moshi.adapter<List<PluginRepository>>(repoListType)
+            val current = prefs[repositoriesKey]?.let { adapter.fromJson(it) }.orEmpty()
+            prefs[repositoriesKey] = adapter.toJson(current.filterNot { it.id == repoId })
+        }
     }
 
     suspend fun updateRepository(repo: PluginRepository) {
-        val current = repositories.first().toMutableList()
-        val index = current.indexOfFirst { it.id == repo.id }
-        if (index >= 0) {
-            current[index] = repo
-            val json = moshi.adapter<List<PluginRepository>>(repoListType).toJson(current)
-            store().edit { prefs ->
-                prefs[repositoriesKey] = json
-            }
+        store().edit { prefs ->
+            val adapter = moshi.adapter<List<PluginRepository>>(repoListType)
+            val current = prefs[repositoriesKey]?.let { adapter.fromJson(it) }.orEmpty()
+            prefs[repositoriesKey] = adapter.toJson(current.map { if (it.id == repo.id) repo else it })
         }
     }
 
@@ -156,24 +187,29 @@ class PluginDataStore @Inject constructor(
         }
     }
 
-    suspend fun saveScrapers(scrapers: List<ScraperInfo>) {
-
-
-        val json = moshi.adapter<List<ScraperInfo>>(scraperListType).toJson(scrapers)
+    suspend fun saveScrapers(scrapers: List<ScraperInfo>, preserveLocal: Boolean = false) {
         store().edit { prefs ->
-            prefs[scrapersKey] = json
+            val adapter = moshi.adapter<List<ScraperInfo>>(scraperListType)
+            val actual = prefs[scrapersKey]?.let { adapter.fromJson(it) }.orEmpty()
+            val next = if (preserveLocal) scrapers.filterNot { it.repositoryId.startsWith("local-") } +
+                actual.filter { it.repositoryId.startsWith("local-") } else scrapers
+            prefs[scrapersKey] = adapter.toJson(next)
         }
     }
 
-    suspend fun setScraperEnabled(scraperId: String, enabled: Boolean) {
-        val current = scrapers.first().toMutableList()
-        val index = current.indexOfFirst { it.id == scraperId }
-        if (index >= 0) {
-            val scraper = current[index]
-            // Only enable if manifest allows
-            if (enabled && !scraper.manifestEnabled) return
-            current[index] = scraper.copy(enabled = enabled)
-            saveScrapers(current)
+    suspend fun setScraperEnabled(scraperId: String, enabled: Boolean) =
+        changeEnabled(enabled) { it.id == scraperId }
+
+    suspend fun setRepoScrapersEnabled(repoId: String, enabled: Boolean) =
+        changeEnabled(enabled) { it.repositoryId == repoId }
+
+    private suspend fun changeEnabled(enabled: Boolean, matches: (ScraperInfo) -> Boolean) {
+        store().edit { prefs ->
+            val adapter = moshi.adapter<List<ScraperInfo>>(scraperListType)
+            val actual = prefs[scrapersKey]?.let { adapter.fromJson(it) }.orEmpty()
+            prefs[scrapersKey] = adapter.toJson(actual.map {
+                if (matches(it)) it.copy(enabled = enabled && it.manifestEnabled) else it
+            })
         }
     }
 
@@ -218,9 +254,40 @@ class PluginDataStore @Inject constructor(
         }
     }
 
-    suspend fun getScraperCode(scraperId: String): String? {
-        return kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-            val file = File(codeDir, "$scraperId.js")
+    private fun generatedCodeFile(scraperId: String, generation: String): File {
+        require(generation.matches(Regex("[0-9a-f]{64}")) && scraperId.matches(Regex("local-[0-9a-f]{64}:[A-Za-z0-9_-]{1,80}")))
+        return File(codeDir, "$scraperId.$generation.js")
+    }
+
+    suspend fun stageLocalCode(scraperId: String, generation: String, code: String) {
+        ensureCodeDir()
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            java.io.FileOutputStream(generatedCodeFile(scraperId, generation)).use {
+                it.write(code.toByteArray(Charsets.UTF_8))
+                it.fd.sync()
+            }
+        }
+    }
+
+    /** Delete only inactive generations after readers have finished opening their current code. */
+    suspend fun pruneLocalCode(scraperIds: Set<String>) = localCodeMutex.withLock {
+        val installed = scrapers.first().associateBy { it.id }
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            for (id in scraperIds) {
+                val generation = installed[id]?.localCodeGeneration
+                val keep = if (generation == null) "$id.js" else "$id.$generation.js"
+                codeDir.listFiles()?.filter { it.name != keep &&
+                    (it.name == "$id.js" || (it.name.startsWith("$id.") && it.name.endsWith(".js"))) }
+                    ?.forEach { it.delete() }
+            }
+        }
+        Unit
+    }
+
+    suspend fun getScraperCode(scraperId: String): String? = localCodeMutex.withLock {
+        val generation = scrapers.first().firstOrNull { it.id == scraperId }?.localCodeGeneration
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            val file = if (generation == null) File(codeDir, "$scraperId.js") else generatedCodeFile(scraperId, generation)
             if (file.exists()) file.readText() else null
         }
     }
@@ -228,6 +295,10 @@ class PluginDataStore @Inject constructor(
     suspend fun deleteScraperCode(scraperId: String) {
         kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
             File(codeDir, "$scraperId.js").delete()
+            if (scraperId.startsWith("local-")) {
+                codeDir.listFiles()?.filter { it.name.startsWith("$scraperId.") && it.name.endsWith(".js") }
+                    ?.forEach { it.delete() }
+            }
         }
     }
 

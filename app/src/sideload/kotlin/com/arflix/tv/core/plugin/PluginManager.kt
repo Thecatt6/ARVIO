@@ -285,78 +285,146 @@ class PluginManager @Inject constructor(
     val supportsLocalImport: Boolean = true
     private val localImportMutex = Mutex()
 
-    /** Import a standalone getStreams module or a ZIP with an existing JS plugin manifest. */
+    private val localUpdateClient = LocalPluginUpdateClient()
+
+    private data class PreparedLocalPackage(
+        val repo: PluginRepository,
+        val scripts: List<Pair<ScraperInfo, String>>
+    )
+
+    private fun prepareLocalPackage(filename: String, bytes: ByteArray, existingId: String? = null): PreparedLocalPackage {
+        require(bytes.isNotEmpty() && bytes.size <= LocalPluginPackage.MAX_BYTES) { "Invalid plugin size" }
+        val name = filename.substringBeforeLast('.').take(100)
+        require(name.isNotBlank()) { "Invalid plugin name" }
+        val format = filename.substringAfterLast('.').lowercase(java.util.Locale.ROOT)
+        val (manifest, sources) = when (format) {
+            "js" -> {
+                val code = LocalPluginPackage.decode(bytes)
+                val update = LocalPluginUpdateProtocol.readScript(code)
+                val version = update?.version?.toString() ?: "1.0.0"
+                val info = ScraperManifestInfo(id = "provider", name = name, version = version, filename = "provider.js")
+                PluginManifest(name, version, scrapers = listOf(info), update = update) to mapOf("provider.js" to code)
+            }
+            "zip" -> {
+                val files = LocalPluginPackage.readZip(bytes)
+                val parsed = manifestAdapter.fromJson(files.getValue("manifest.json")) ?: error("Invalid plugin manifest")
+                parsed to files
+            }
+            else -> error("Select a .js or .zip plugin")
+        }
+        manifest.update?.let(LocalPluginUpdateProtocol::validate)
+        require(manifest.name.isNotBlank()) { "Invalid manifest name" }
+        val entries = manifest.getActiveScrapers()
+        require(entries.isNotEmpty() && entries.size <= 32 && entries.map { it.id }.distinct().size == entries.size)
+        val digest = LocalPluginUpdateProtocol.sha256(bytes)
+        val repoId = existingId ?: "local-" + digest
+        val repo = PluginRepository(
+            id = repoId, name = manifest.name.take(100), url = LOCAL_PLUGIN_PREFIX + digest,
+            description = manifest.description, lastUpdated = System.currentTimeMillis(),
+            scraperCount = entries.size, localUpdate = manifest.update,
+            localUpdateFormat = format.takeIf { manifest.update != null }
+        )
+        val scripts = entries.map { info ->
+            require(info.id.matches(Regex("[A-Za-z0-9_-]{1,80}")))
+            require(LocalPluginPackage.isSafePath(info.filename) && info.filename.endsWith(".js", true))
+            val code = sources[info.filename] ?: error("Missing script")
+            require(code.isNotBlank())
+            if (manifest.update != null) PluginSettingsSchema.read(code)
+            val id = "$repoId:${info.id}"
+            require(PluginSafety.isSafeToLoad(info.name, id, info.filename))
+            ScraperInfo(
+                id = id, name = info.name.take(100), description = info.description.orEmpty(),
+                version = info.version, filename = info.filename, supportedTypes = info.supportedTypes,
+                enabled = false, manifestEnabled = info.enabled, logo = info.logo,
+                contentLanguage = info.contentLanguage.orEmpty(), repositoryId = repoId, formats = info.formats,
+                localCodeGeneration = digest
+            ) to code
+        }
+        return PreparedLocalPackage(repo, scripts)
+    }
+
+    /** New installs remain disabled until enabled; automatic updates require separate opt-in. */
     suspend fun importLocalPlugin(filename: String, bytes: ByteArray): Result<PluginRepository> =
         withContext(Dispatchers.IO) {
             localImportMutex.withLock {
-                val written = mutableListOf<String>()
+                val written = mutableSetOf<String>()
                 try {
-                    require(bytes.isNotEmpty() && bytes.size <= LocalPluginPackage.MAX_BYTES) {
-                        "Invalid plugin size"
+                    val prepared = prepareLocalPackage(filename, bytes)
+                    val repos = dataStore.repositories.first()
+                    val publisher = prepared.repo.localUpdate
+                    require(repos.none { it.id == prepared.repo.id || (publisher != null &&
+                        it.localUpdate?.id == publisher.id && it.localUpdate?.publicKey == publisher.publicKey) }) {
+                        "Plugin already imported; use Check for updates"
                     }
-                    val name = filename.substringBeforeLast('.').take(100)
-                    require(name.isNotBlank()) { "Invalid plugin name" }
-                    val (manifest, sources) = when {
-                        filename.endsWith(".js", ignoreCase = true) -> {
-                            val code = LocalPluginPackage.decode(bytes)
-                            val info = ScraperManifestInfo(
-                                id = "provider", name = name, version = "1.0.0", filename = "provider.js"
-                            )
-                            PluginManifest(name, "1.0.0", scrapers = listOf(info)) to mapOf("provider.js" to code)
-                        }
-                        filename.endsWith(".zip", ignoreCase = true) -> {
-                            val files = LocalPluginPackage.readZip(bytes)
-                            val parsed = manifestAdapter.fromJson(files.getValue("manifest.json"))
-                                ?: error("Invalid plugin manifest")
-                            parsed to files
-                        }
-                        else -> error("Select a .js or .zip plugin")
-                    }
-                    require(manifest.name.isNotBlank()) { "Invalid manifest name" }
-                    val entries = manifest.getActiveScrapers()
-                    require(entries.isNotEmpty() && entries.size <= 32) { "Invalid number of plugins" }
-                    require(entries.map { it.id }.distinct().size == entries.size) { "Duplicate plugin id" }
-                    val digest = MessageDigest.getInstance("SHA-256").digest(bytes)
-                        .joinToString("") { "%02x".format(it.toInt() and 0xff) }
-                    val repoId = "local-" + digest
-                    require(dataStore.repositories.first().none { it.id == repoId }) { "Plugin already imported" }
-                    val repo = PluginRepository(
-                        id = repoId, name = manifest.name.take(100), url = LOCAL_PLUGIN_PREFIX + digest,
-                        description = manifest.description, lastUpdated = System.currentTimeMillis(),
-                        scraperCount = entries.size
-                    )
-                    val scrapers = entries.map { info ->
-                        require(info.id.matches(Regex("[A-Za-z0-9_-]{1,80}"))) { "Invalid plugin id" }
-                        require(LocalPluginPackage.isSafePath(info.filename) && info.filename.endsWith(".js", true)) {
-                            "Invalid JavaScript filename"
-                        }
-                        val code = sources[info.filename] ?: error("Missing script: " + info.filename)
-                        require(code.isNotBlank()) { "Empty plugin script" }
-                        val id = "$repoId:${info.id}"
-                        require(PluginSafety.isSafeToLoad(info.name, id, info.filename)) { "Invalid plugin metadata" }
-                        ScraperInfo(
-                            id = id, name = info.name.take(100), description = info.description.orEmpty(),
-                            version = info.version, filename = info.filename, supportedTypes = info.supportedTypes,
-                            enabled = false, manifestEnabled = info.enabled, logo = info.logo,
-                            contentLanguage = info.contentLanguage.orEmpty(), repositoryId = repoId, formats = info.formats
-                        ) to code
-                    }
-                    for ((scraper, code) in scrapers) {
+                    for ((scraper, code) in prepared.scripts) {
                         written.add(scraper.id)
-                        dataStore.saveScraperCode(scraper.id, code)
+                        dataStore.stageLocalCode(scraper.id, scraper.localCodeGeneration!!, code)
                     }
-                    dataStore.installLocalRepository(repo, scrapers.map { it.first })
-                    Result.success(repo)
+                    dataStore.installLocalRepository(prepared.repo, prepared.scripts.map { it.first })
+                    Result.success(prepared.repo)
                 } catch (e: Exception) {
                     withContext(kotlinx.coroutines.NonCancellable) {
-                        val installed = dataStore.scrapers.first().map { it.id }.toSet()
-                        written.filterNot { it in installed }.forEach { runCatching { dataStore.deleteScraperCode(it) } }
+                        runCatching { dataStore.pruneLocalCode(written) }
                     }
                     if (e is kotlinx.coroutines.CancellationException) throw e
                     Result.failure(e)
                 }
             }
         }
+
+    suspend fun setLocalAutoUpdate(repoId: String, enabled: Boolean) = dataStore.setLocalAutoUpdate(repoId, enabled)
+
+    /** Check and install only a newer signed release from the original trusted publisher. */
+    suspend fun updateLocalPlugin(repoId: String, automatic: Boolean = false): Result<Boolean> =
+        withContext(Dispatchers.IO) {
+            localImportMutex.withLock {
+                val staged = mutableSetOf<String>()
+                try {
+                    val old = dataStore.repositories.first().singleOrNull { it.id == repoId } ?: error("Plugin removed")
+                    require(old.isLocalImport())
+                    val info = old.localUpdate ?: error("No update feed")
+                    val format = old.localUpdateFormat ?: error("Unknown package format")
+                    if (automatic && !old.autoUpdateLocal) return@withLock Result.success(false)
+                    val json = LocalPluginPackage.decode(localUpdateClient.fetch(info.feedUrl, LocalPluginUpdateProtocol.MAX_FEED_BYTES))
+                    val release = LocalPluginUpdateProtocol.parseRelease(json)
+                    LocalPluginUpdateProtocol.verifyRelease(info, format, release)
+                    if (release.version == info.version) return@withLock Result.success(false)
+                    val bytes = localUpdateClient.fetch(release.packageUrl, LocalPluginPackage.MAX_BYTES)
+                    LocalPluginUpdateProtocol.verifyPackage(release, bytes)
+                    val prepared = prepareLocalPackage("update.$format", bytes, old.id)
+                    LocalPluginUpdateProtocol.verifyIdentity(info, prepared.repo.localUpdate, release.version)
+                    val current = dataStore.scrapers.first().filter { it.repositoryId == old.id }.associateBy { it.id }
+                    require(current.keys == prepared.scripts.map { it.first.id }.toSet()) { "Provider identities changed" }
+                    val scripts = prepared.scripts.map { (scraper, code) ->
+                        (if (format == "js") scraper.copy(name = current.getValue(scraper.id).name) else scraper) to code
+                    }
+                    for ((scraper, code) in scripts) {
+                        staged.add(scraper.id)
+                        dataStore.stageLocalCode(scraper.id, scraper.localCodeGeneration!!, code)
+                    }
+                    val replacement = if (format == "js") prepared.repo.copy(name = old.name) else prepared.repo
+                    dataStore.commitLocalUpdate(old, replacement, scripts.map { it.first }, automatic)
+                    Result.success(true)
+                } catch (e: Exception) {
+                    if (e is kotlinx.coroutines.CancellationException) throw e
+                    Result.failure(e)
+                } finally {
+                    withContext(kotlinx.coroutines.NonCancellable) {
+                        runCatching { dataStore.pruneLocalCode(staged) }
+                    }
+                }
+            }
+        }
+
+    suspend fun checkAutomaticLocalUpdates() {
+        if (!dataStore.pluginsEnabled.first()) return
+        val repos = dataStore.repositories.first().filter { it.isLocalImport() && it.autoUpdateLocal && it.localUpdate != null }
+        for (repo in repos) {
+            updateLocalPlugin(repo.id, automatic = true).onFailure {
+                Log.w(TAG, "Local plugin update failed: ${it.javaClass.simpleName}")
+            }
+        }
+    }
 
     suspend fun addRepository(manifestUrl: String): Result<PluginRepository> = withContext(Dispatchers.IO) {
         try {
@@ -512,7 +580,7 @@ class PluginManager @Inject constructor(
     /**
      * Remove a repository and its scrapers
      */
-    suspend fun removeRepository(repoId: String) {
+    suspend fun removeRepository(repoId: String) = localImportMutex.withLock {
         val scraperList = dataStore.scrapers.first()
         val repo = dataStore.repositories.first().find { it.id == repoId }
 
@@ -595,7 +663,7 @@ class PluginManager @Inject constructor(
 
         val reordered = if (shouldRemoveMissingLocal) remoteOrderedRepos + extras.filter { it.isLocalImport() } else remoteOrderedRepos + extras
         if (reordered.map { it.id } != currentRepos.map { it.id }) {
-            dataStore.saveRepositories(reordered)
+            dataStore.saveRepositories(reordered, preserveLocal = true)
         }
     }
 
@@ -619,7 +687,9 @@ class PluginManager @Inject constructor(
             val repo = dataStore.repositories.first().find { it.id == repoId }
                 ?: return@withContext Result.failure(Exception("Repository not found"))
 
-            if (repo.isLocalImport()) return@withContext Result.failure(Exception("Re-import the local plugin file to update"))
+            if (repo.isLocalImport()) return@withContext if (repo.localUpdate != null)
+                updateLocalPlugin(repo.id).map { Unit }
+            else Result.failure(Exception("This local plugin has no signed update feed"))
             if (repo.type == RepositoryType.EXTERNAL_DEX) {
                 return@withContext refreshExternalRepository(repo)
             }
@@ -669,11 +739,7 @@ class PluginManager @Inject constructor(
      * Toggle scraper enabled state
      */
     suspend fun toggleScraper(scraperId: String, enabled: Boolean) {
-        val scraperList = dataStore.scrapers.first()
-        val updatedScrapers = scraperList.map { scraper ->
-            if (scraper.id == scraperId) scraper.copy(enabled = enabled) else scraper
-        }
-        dataStore.saveScrapers(updatedScrapers)
+        dataStore.setScraperEnabled(scraperId, enabled)
         triggerRemoteSync("scraper toggled: $scraperId=$enabled")
     }
 
@@ -681,11 +747,7 @@ class PluginManager @Inject constructor(
      * Toggle all scrapers belonging to a repository
      */
     suspend fun toggleAllScrapersForRepo(repoId: String, enabled: Boolean) {
-        val scraperList = dataStore.scrapers.first()
-        val updatedScrapers = scraperList.map { scraper ->
-            if (scraper.repositoryId == repoId) scraper.copy(enabled = enabled) else scraper
-        }
-        dataStore.saveScrapers(updatedScrapers)
+        dataStore.setRepoScrapersEnabled(repoId, enabled)
         triggerRemoteSync("all scrapers toggled for repo: $repoId=$enabled")
     }
 
@@ -1117,7 +1179,7 @@ class PluginManager @Inject constructor(
             }
         }
 
-        dataStore.saveScrapers(existingScrapers)
+        dataStore.saveScrapers(existingScrapers, preserveLocal = true)
     }
 
     /**
@@ -1184,12 +1246,12 @@ class PluginManager @Inject constructor(
         val newScraperIds = newScrapers.map { it.id }.toSet()
         existingScrapers.removeAll { it.id in newScraperIds }
         existingScrapers.addAll(newScrapers)
-        dataStore.saveScrapers(existingScrapers)
+        dataStore.saveScrapers(existingScrapers, preserveLocal = true)
 
         Log.d(TAG, "Downloaded ${newScrapers.size}/${plugins.size} extensions for repo $repoId")
     }
 
-    suspend fun clearAllPlugins() {
+    suspend fun clearAllPlugins() = localImportMutex.withLock {
         dataStore.saveRepositories(emptyList())
         dataStore.saveScrapers(emptyList())
         dataStore.clearScraperSettings()

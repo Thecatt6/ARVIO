@@ -148,6 +148,13 @@ class ArflixApplication : Application(), Configuration.Provider, ImageLoaderFact
 
         // Initialize global DNS provider and user agent from DataStore before network calls.
         appScope.launch(Dispatchers.IO) {
+            try {
+                com.arflix.tv.worker.LocalPluginUpdateWorker.schedule(this@ArflixApplication)
+            } catch (e: Exception) {
+                if (e is kotlinx.coroutines.CancellationException) throw e
+                Log.w("ARVIO", "Unable to schedule local plugin updates")
+            }
+
             val prefs = settingsDataStore.data.first()
             val dnsKey = androidx.datastore.preferences.core.stringPreferencesKey(OkHttpProvider.DNS_PROVIDER_PREF_KEY)
             val dnsPref = prefs[dnsKey]

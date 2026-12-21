@@ -47,7 +47,19 @@ data class PluginRepository(
     val enabled: Boolean = true,
     val lastUpdated: Long = 0L,
     val scraperCount: Int = 0,
-    val type: RepositoryType = RepositoryType.JS_PLUGIN
+    val type: RepositoryType = RepositoryType.JS_PLUGIN,
+    val localUpdate: LocalPluginUpdateInfo? = null,
+    val localUpdateFormat: String? = null,
+    val autoUpdateLocal: Boolean = false
+)
+
+/** Opt-in publisher identity from a trusted local package. Public key is hex DER/SPKI (P-256). */
+@JsonClass(generateAdapter = true)
+data class LocalPluginUpdateInfo(
+    val id: String,
+    val version: Int,
+    val feedUrl: String,
+    val publicKey: String
 )
 
 /**
@@ -60,7 +72,8 @@ data class PluginManifest(
     val description: String? = null,
     val author: String? = null,
     val scrapers: List<ScraperManifestInfo>? = null,
-    val providers: List<ScraperManifestInfo>? = null
+    val providers: List<ScraperManifestInfo>? = null,
+    val update: LocalPluginUpdateInfo? = null
 ) {
     fun getActiveScrapers(): List<ScraperManifestInfo> {
         return scrapers ?: providers ?: emptyList()
@@ -105,7 +118,8 @@ data class ScraperInfo(
     val contentLanguage: List<String>,
     val repositoryId: String,
     val formats: List<String>?,
-    val type: RepositoryType = RepositoryType.JS_PLUGIN
+    val type: RepositoryType = RepositoryType.JS_PLUGIN,
+    val localCodeGeneration: String? = null
 ) {
     fun supportsType(type: String): Boolean {
         fun normalize(value: String): String {

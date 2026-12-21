@@ -25,6 +25,11 @@ class PluginManager @Inject constructor() {
 
     val supportsLocalImport: Boolean = false
 
+    suspend fun setLocalAutoUpdate(repoId: String, enabled: Boolean) {}
+    suspend fun updateLocalPlugin(repoId: String, automatic: Boolean = false): Result<Boolean> =
+        Result.failure(Exception("Plugins are not supported in this version"))
+    suspend fun checkAutomaticLocalUpdates() {}
+
     suspend fun importLocalPlugin(filename: String, bytes: ByteArray): Result<PluginRepository> =
         Result.failure(Exception("Plugins are not supported in this version"))
 

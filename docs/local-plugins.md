@@ -63,3 +63,41 @@ to run, but cannot display their own custom form. Passwords are masked in the
 form, stored in the app's local preferences (not an encrypted credentials vault)
 and not synchronized to the cloud. Never embed a password as a default.
 No provider-defined Android UI or arbitrary JavaScript is evaluated for the form.
+
+## Signed local package updates (opt-in)
+
+New local JS or ZIP packages may declare a publisher and immutable update feed.
+The original file is the trust anchor: only import a file whose publisher and
+code you trust. Automatic updates start **off** for each repository. Open
+Settings → Plugins → Signed addon updates to check/install manually or enable
+a background check approximately every 24 hours when connected. Android may
+defer background work. Packages without a declaration are not polled.
+
+For standalone JS, place a one-line declaration among the first 24 lines:
+
+```js
+// @arvio-update {"id":"dev.example.provider","version":1,"feedUrl":"https://updates.example.org/release.json","publicKey":"P256_SPKI_DER_HEX"}
+```
+
+For ZIP, declare the same object as the root `update` field in manifest.json.
+Use a strictly increasing positive integer version, the same ID, public key,
+feed URL, package format and provider IDs in every release. The update feed and
+package URL must be canonical public HTTPS, on the same origin, without
+redirects, authentication, query strings or fragments. Older unsigned imports
+are not silently converted to signed ones.
+
+The feed is a JSON object with `id`, `version`, `format` (js/zip), `packageUrl`,
+`sha256` (lowercase hex), and `signature` (lowercase DER ECDSA hex). Sign UTF-8
+text joined with LF (no trailing LF): ARVIO-LOCAL-UPDATE-V1, ID, version,
+format, package URL, SHA-256. Use SHA256withECDSA with a P-256 key. The app
+verifies the signature before downloading the package, verifies SHA-256,
+validates package metadata and stages code files before committing all
+metadata together. Updates retain installed provider IDs, enable flags
+(subject to manifest disable), and previously saved settings. A failed
+verification retains the existing installation. This is signature checking,
+not a sandbox for untrusted publisher code: signed releases can change what
+the provider does, including how it uses its existing settings.
+
+See [the publisher tool](../tools/local-provider/README.md#publish-signed-updates)
+for generating keys and signed feeds. Never include private signing keys
+in a repository or an addon.

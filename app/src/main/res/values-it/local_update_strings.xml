@@ -1,0 +1,11 @@
+<resources>
+    <string name="plugin_update_title">Aggiornamenti addon firmati</string>
+    <string name="plugin_update_version">Versione aggiornamento %1$d</string>
+    <string name="plugin_update_check">Controlla e installa</string>
+    <string name="plugin_update_checking">Controllo…</string>
+    <string name="plugin_update_auto">Aggiornamenti automatici</string>
+    <string name="plugin_update_auto_note">Installa automaticamente le versioni firmate dall’autore fidato (ogni giorno).</string>
+    <string name="plugin_update_done">Addon aggiornato. Impostazioni conservate.</string>
+    <string name="plugin_update_current">L’addon è aggiornato.</string>
+    <string name="plugin_update_failed">Impossibile verificare o installare l’aggiornamento. Addon attuale conservato.</string>
+</resources>

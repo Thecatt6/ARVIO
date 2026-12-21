@@ -1,0 +1,11 @@
+<resources>
+    <string name="plugin_update_title">Signed addon updates</string>
+    <string name="plugin_update_version">Update version %1$d</string>
+    <string name="plugin_update_check">Check &amp; install</string>
+    <string name="plugin_update_checking">Checking…</string>
+    <string name="plugin_update_auto">Automatic updates</string>
+    <string name="plugin_update_auto_note">Install signed releases from the trusted publisher automatically (daily).</string>
+    <string name="plugin_update_done">Addon updated. Settings retained.</string>
+    <string name="plugin_update_current">Addon is up to date.</string>
+    <string name="plugin_update_failed">Update could not be verified or installed. Current addon retained.</string>
+</resources>

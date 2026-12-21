@@ -119,6 +119,36 @@ class PluginViewModel @Inject constructor(
 
     val supportsLocalImport: Boolean get() = pluginManager.supportsLocalImport
 
+    private val _updatingLocal = MutableStateFlow<Set<String>>(emptySet())
+    internal val updatingLocal = _updatingLocal.asStateFlow()
+
+    internal fun checkLocalUpdate(repoId: String) {
+        if (repoId in _updatingLocal.value) return
+        _updatingLocal.update { it + repoId }
+        viewModelScope.launch {
+            _uiState.update { it.copy(errorMessage = null, successMessage = null) }
+            try {
+                pluginManager.updateLocalPlugin(repoId).fold(
+                    onSuccess = { changed -> _uiState.update { it.copy(successMessage = PluginMessage(
+                        if (changed) R.string.plugin_update_done else R.string.plugin_update_current)) } },
+                    onFailure = { _uiState.update { it.copy(errorMessage = PluginMessage(R.string.plugin_update_failed)) } }
+                )
+            } finally {
+                _updatingLocal.update { it - repoId }
+            }
+        }
+    }
+
+    internal fun setLocalAutoUpdate(repoId: String, enabled: Boolean) {
+        viewModelScope.launch {
+            try { pluginManager.setLocalAutoUpdate(repoId, enabled) }
+            catch (e: Exception) {
+                if (e is kotlinx.coroutines.CancellationException) throw e
+                _uiState.update { it.copy(errorMessage = PluginMessage(R.string.plugin_update_failed)) }
+            }
+        }
+    }
+
     private val _settings = MutableStateFlow<AddonSettingsEditor?>(null)
     internal val settings: StateFlow<AddonSettingsEditor?> = _settings.asStateFlow()
     private var settingsGeneration = 0

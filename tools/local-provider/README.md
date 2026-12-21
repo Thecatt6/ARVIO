@@ -80,3 +80,37 @@ direct-media configurations expose an advanced JSON field. Older generated
 scripts need to be regenerated/imported once to include the new settings
 declaration. Subsequent changes only need the in-app form; Restore defaults
 resets the draft to the original packaged configuration and takes effect on Save.
+
+## Publish signed updates
+
+The optional publisher tool uses the Node.js standard library only. Keep the
+private key offline, not in GitHub or the addon. Generate it once:
+
+```sh
+node publish-update.mjs keygen publisher-private.pem publisher-public.hex
+```
+
+Stamp the initial configurable JavaScript provider with your own stable identity
+and public HTTPS feed URL (replace the example domain):
+
+```sh
+node publish-update.mjs stamp-js provider-configurable.js provider-v1.js \
+  dev.example.provider 1 https://updates.example.org/release.json publisher-public.hex
+node publish-update.mjs sign provider-v1.js release.json \
+  dev.example.provider 1 https://updates.example.org/provider-v1.js publisher-private.pem
+```
+
+Publish the signed script and feed to the specified HTTPS locations; import
+`provider-v1.js` locally once. For version 2, stamp the new **unstamped** source
+with version 2 and the same ID, feed, and key; sign it, then replace the hosted
+feed after uploading the new package. The app can check/install or opt into
+daily checks. Upload the immutable versioned package before the feed so
+clients never see a partially published release.
+
+ZIP packages can declare the same update metadata inside manifest.json under
+`update`, then be signed using the same `sign` command with a .zip input;
+the app enforces matching provider IDs and metadata. No hosting or private key
+is provisioned by this tool. Private or authentication-required repositories
+are not suitable as direct feeds without a public, authorized HTTPS endpoint.
+Existing unsigned addons must be imported as a signed package once (their old
+device-local settings are not automatically migrated across this trust change).

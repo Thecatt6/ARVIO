@@ -17,6 +17,7 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -82,6 +83,7 @@ fun PluginScreen(
 ) {
     val uiState by viewModel.uiState.collectAsState()
     val addonSettings by viewModel.settings.collectAsState()
+    val updatingLocal by viewModel.updatingLocal.collectAsState()
     var showAddDialog by remember { mutableStateOf(false) }
     val localPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) viewModel.importLocalPlugin(uri)
@@ -104,7 +106,9 @@ fun PluginScreen(
     // Slot repos.size + scrapers.size + 1: Reset button
     val scrapersCount = if (scrapers.isEmpty()) 1 else scrapers.size
     val settingsStartIdx = 1 + repositories.size + scrapersCount
-    val totalItems = settingsStartIdx + settingsScrapers.size + 1
+    val updateRepos = repositories.filter { it.localUpdate != null && it.url.startsWith(com.arflix.tv.domain.model.LOCAL_PLUGIN_PREFIX) }
+    val updatesStartIdx = settingsStartIdx + settingsScrapers.size
+    val totalItems = updatesStartIdx + updateRepos.size * 2 + 1
 
     LaunchedEffect(totalItems) {
         onMaxIndexChanged((totalItems - 1).coerceAtLeast(0))
@@ -135,6 +139,12 @@ fun PluginScreen(
                 }
                 in settingsStartIdx until settingsStartIdx + settingsScrapers.size -> {
                     viewModel.openSettings(settingsScrapers[enterTrigger - settingsStartIdx])
+                }
+                in updatesStartIdx until totalItems - 1 -> {
+                    val offset = enterTrigger - updatesStartIdx
+                    val repo = updateRepos[offset / 2]
+                    if (offset % 2 == 0) viewModel.checkLocalUpdate(repo.id)
+                    else viewModel.setLocalAutoUpdate(repo.id, !repo.autoUpdateLocal)
                 }
                 totalItems - 1 -> { showResetDialog = true }
             }
@@ -232,6 +242,23 @@ fun PluginScreen(
                             showDivider = index < settingsScrapers.lastIndex,
                             onClick = { viewModel.openSettings(scraper) }
                         )
+                    }
+                }
+            }
+
+            if (updateRepos.isNotEmpty()) {
+                MobileSettingsCategory(title = stringResource(R.string.plugin_update_title)) {
+                    updateRepos.forEach { repo ->
+                        MobileSettingsRow(icon = Icons.Default.Refresh, title = repo.name,
+                            subtitle = stringResource(R.string.plugin_update_version, repo.localUpdate!!.version),
+                            value = stringResource(if (repo.id in updatingLocal) R.string.plugin_update_checking else R.string.plugin_update_check),
+                            isFocused = false, onClick = { viewModel.checkLocalUpdate(repo.id) })
+                        MobileSettingsRow(icon = Icons.Default.Settings,
+                            title = stringResource(R.string.plugin_update_auto),
+                            subtitle = stringResource(R.string.plugin_update_auto_note),
+                            value = stringResource(if (repo.autoUpdateLocal) R.string.on else R.string.off),
+                            isToggle = true, toggleChecked = repo.autoUpdateLocal,
+                            isFocused = false, onClick = { viewModel.setLocalAutoUpdate(repo.id, !repo.autoUpdateLocal) })
                     }
                 }
             }
@@ -387,6 +414,23 @@ fun PluginScreen(
                         subtitle = "", value = stringResource(R.string.plugin_settings_configure),
                         onClick = { viewModel.openSettings(scraper) }
                     )
+                    Spacer(modifier = Modifier.height(12.dp))
+                }
+            }
+            if (updateRepos.isNotEmpty()) {
+                Spacer(modifier = Modifier.height(24.dp))
+                Text(stringResource(R.string.plugin_update_title), color = TextSecondary, style = ArflixTypography.caption)
+                updateRepos.forEachIndexed { index, repo ->
+                    FocusableSettingsRow(index = updatesStartIdx + index * 2, focusedIndex = focusedIndex,
+                        icon = Icons.Default.Refresh, title = repo.name,
+                        subtitle = stringResource(R.string.plugin_update_version, repo.localUpdate!!.version),
+                        value = stringResource(if (repo.id in updatingLocal) R.string.plugin_update_checking else R.string.plugin_update_check),
+                        onClick = { viewModel.checkLocalUpdate(repo.id) })
+                    Spacer(modifier = Modifier.height(8.dp))
+                    FocusableSettingsToggleRow(index = updatesStartIdx + index * 2 + 1, focusedIndex = focusedIndex,
+                        title = stringResource(R.string.plugin_update_auto),
+                        subtitle = stringResource(R.string.plugin_update_auto_note), isEnabled = repo.autoUpdateLocal,
+                        onToggle = { viewModel.setLocalAutoUpdate(repo.id, it) })
                     Spacer(modifier = Modifier.height(12.dp))
                 }
             }

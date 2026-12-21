@@ -1154,7 +1154,7 @@ class CloudSyncRepository @Inject constructor(
             val allRepos = pluginDataStore.repositories.first()
             val localIds = allRepos.filter { it.url.startsWith(com.arflix.tv.domain.model.LOCAL_PLUGIN_PREFIX) }.map { it.id }.toSet()
             val pluginRepos = allRepos.filterNot { it.id in localIds }
-            val pluginScrapers = pluginDataStore.scrapers.first().filterNot { it.repositoryId in localIds }
+            val pluginScrapers = pluginDataStore.scrapers.first().filterNot { it.repositoryId in localIds || it.repositoryId.startsWith("local-") }
             val pluginsEnabled = pluginDataStore.pluginsEnabled.first()
             root.put("pluginRepositories", JSONArray(gson.toJson(pluginRepos)))
             root.put("pluginScrapers", JSONArray(gson.toJson(pluginScrapers)))
@@ -2390,18 +2390,15 @@ class CloudSyncRepository @Inject constructor(
 
         // Restore remote plugin metadata without replacing device-local installations.
         try {
-            val localRepos = pluginDataStore.repositories.first().filter { it.url.startsWith(com.arflix.tv.domain.model.LOCAL_PLUGIN_PREFIX) }
-            val localIds = localRepos.map { it.id }.toSet()
-            val localScrapers = pluginDataStore.scrapers.first().filter { it.repositoryId in localIds }
             root.optJSONArray("pluginRepositories")?.toString()?.takeIf { it.isNotBlank() }?.let { json ->
                 val type = com.google.gson.reflect.TypeToken.getParameterized(List::class.java, com.arflix.tv.domain.model.PluginRepository::class.java).type
                 val repos: List<com.arflix.tv.domain.model.PluginRepository> = gson.fromJson(json, type) ?: emptyList()
-                if (repos.isNotEmpty()) pluginDataStore.saveRepositories(repos.filterNot { it.id in localIds || it.url.startsWith(com.arflix.tv.domain.model.LOCAL_PLUGIN_PREFIX) } + localRepos)
+                if (repos.isNotEmpty()) pluginDataStore.saveRepositories(repos, preserveLocal = true)
             }
             root.optJSONArray("pluginScrapers")?.toString()?.takeIf { it.isNotBlank() }?.let { json ->
                 val type = com.google.gson.reflect.TypeToken.getParameterized(List::class.java, com.arflix.tv.domain.model.ScraperInfo::class.java).type
                 val scrapers: List<com.arflix.tv.domain.model.ScraperInfo> = gson.fromJson(json, type) ?: emptyList()
-                if (scrapers.isNotEmpty()) pluginDataStore.saveScrapers(scrapers.filterNot { it.repositoryId in localIds || it.repositoryId.startsWith("local-") } + localScrapers)
+                if (scrapers.isNotEmpty()) pluginDataStore.saveScrapers(scrapers, preserveLocal = true)
             }
             if (root.has("pluginsEnabled")) pluginDataStore.setPluginsEnabled(root.optBoolean("pluginsEnabled", false))
         } catch (e: Exception) {
