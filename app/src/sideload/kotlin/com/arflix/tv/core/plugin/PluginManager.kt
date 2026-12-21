@@ -11,6 +11,8 @@ import com.arflix.tv.data.repository.CloudSyncInvalidationBus
 import com.arflix.tv.data.repository.CloudSyncScope
 import com.arflix.tv.domain.model.ExternalPluginEntry
 import com.arflix.tv.domain.model.LocalScraperResult
+import com.arflix.tv.domain.model.LOCAL_PLUGIN_PREFIX
+import com.arflix.tv.domain.model.isLocalImport
 import com.arflix.tv.domain.model.PluginManifest
 import com.arflix.tv.domain.model.PluginRepository
 import com.arflix.tv.domain.model.RemotePluginInfo
@@ -280,6 +282,82 @@ class PluginManager @Inject constructor(
      * Add a new repository from manifest URL.
      * Auto-detects format: tries the plugin manifest first, then external repo format.
      */
+    val supportsLocalImport: Boolean = true
+    private val localImportMutex = Mutex()
+
+    /** Import a standalone getStreams module or a ZIP with an existing JS plugin manifest. */
+    suspend fun importLocalPlugin(filename: String, bytes: ByteArray): Result<PluginRepository> =
+        withContext(Dispatchers.IO) {
+            localImportMutex.withLock {
+                val written = mutableListOf<String>()
+                try {
+                    require(bytes.isNotEmpty() && bytes.size <= LocalPluginPackage.MAX_BYTES) {
+                        "Invalid plugin size"
+                    }
+                    val name = filename.substringBeforeLast('.').take(100)
+                    require(name.isNotBlank()) { "Invalid plugin name" }
+                    val (manifest, sources) = when {
+                        filename.endsWith(".js", ignoreCase = true) -> {
+                            val code = LocalPluginPackage.decode(bytes)
+                            val info = ScraperManifestInfo(
+                                id = "provider", name = name, version = "1.0.0", filename = "provider.js"
+                            )
+                            PluginManifest(name, "1.0.0", scrapers = listOf(info)) to mapOf("provider.js" to code)
+                        }
+                        filename.endsWith(".zip", ignoreCase = true) -> {
+                            val files = LocalPluginPackage.readZip(bytes)
+                            val parsed = manifestAdapter.fromJson(files.getValue("manifest.json"))
+                                ?: error("Invalid plugin manifest")
+                            parsed to files
+                        }
+                        else -> error("Select a .js or .zip plugin")
+                    }
+                    require(manifest.name.isNotBlank()) { "Invalid manifest name" }
+                    val entries = manifest.getActiveScrapers()
+                    require(entries.isNotEmpty() && entries.size <= 32) { "Invalid number of plugins" }
+                    require(entries.map { it.id }.distinct().size == entries.size) { "Duplicate plugin id" }
+                    val digest = MessageDigest.getInstance("SHA-256").digest(bytes)
+                        .joinToString("") { "%02x".format(it.toInt() and 0xff) }
+                    val repoId = "local-" + digest
+                    require(dataStore.repositories.first().none { it.id == repoId }) { "Plugin already imported" }
+                    val repo = PluginRepository(
+                        id = repoId, name = manifest.name.take(100), url = LOCAL_PLUGIN_PREFIX + digest,
+                        description = manifest.description, lastUpdated = System.currentTimeMillis(),
+                        scraperCount = entries.size
+                    )
+                    val scrapers = entries.map { info ->
+                        require(info.id.matches(Regex("[A-Za-z0-9_-]{1,80}"))) { "Invalid plugin id" }
+                        require(LocalPluginPackage.isSafePath(info.filename) && info.filename.endsWith(".js", true)) {
+                            "Invalid JavaScript filename"
+                        }
+                        val code = sources[info.filename] ?: error("Missing script: " + info.filename)
+                        require(code.isNotBlank()) { "Empty plugin script" }
+                        val id = "$repoId:${info.id}"
+                        require(PluginSafety.isSafeToLoad(info.name, id, info.filename)) { "Invalid plugin metadata" }
+                        ScraperInfo(
+                            id = id, name = info.name.take(100), description = info.description.orEmpty(),
+                            version = info.version, filename = info.filename, supportedTypes = info.supportedTypes,
+                            enabled = false, manifestEnabled = info.enabled, logo = info.logo,
+                            contentLanguage = info.contentLanguage.orEmpty(), repositoryId = repoId, formats = info.formats
+                        ) to code
+                    }
+                    for ((scraper, code) in scrapers) {
+                        written.add(scraper.id)
+                        dataStore.saveScraperCode(scraper.id, code)
+                    }
+                    dataStore.installLocalRepository(repo, scrapers.map { it.first })
+                    Result.success(repo)
+                } catch (e: Exception) {
+                    withContext(kotlinx.coroutines.NonCancellable) {
+                        val installed = dataStore.scrapers.first().map { it.id }.toSet()
+                        written.filterNot { it in installed }.forEach { runCatching { dataStore.deleteScraperCode(it) } }
+                    }
+                    if (e is kotlinx.coroutines.CancellationException) throw e
+                    Result.failure(e)
+                }
+            }
+        }
+
     suspend fun addRepository(manifestUrl: String): Result<PluginRepository> = withContext(Dispatchers.IO) {
         try {
             // Resolve short codes (e.g. "cspr", "0094") via cutt.ly redirect
@@ -468,6 +546,7 @@ class PluginManager @Inject constructor(
         removeMissingLocal: Boolean = true
     ) = reconcileMutex.withLock {
         val normalizedRemote = remotePlugins
+            .filterNot { it.url.startsWith(LOCAL_PLUGIN_PREFIX) }
             .map { it.copy(url = canonicalizeRepoUrl(it.url)) }
             .filter { it.url.isNotEmpty() }
             .distinctBy { normalizeUrl(it.url) }
@@ -487,7 +566,7 @@ class PluginManager @Inject constructor(
 
         if (shouldRemoveMissingLocal) {
             initialLocalRepos
-                .filter { normalizeUrl(it.url) !in remoteUrlSet }
+                .filter { !it.isLocalImport() && normalizeUrl(it.url) !in remoteUrlSet }
                 .forEach { repo ->
                     Log.d(TAG, "reconcile: removing local repo not in remote: ${repo.name} (${repo.url})")
                     removeRepository(repo.id)
@@ -513,7 +592,7 @@ class PluginManager @Inject constructor(
         val extras = currentRepos
             .filter { normalizeUrl(it.url) !in remoteUrlSet }
 
-        val reordered = if (shouldRemoveMissingLocal) remoteOrderedRepos else remoteOrderedRepos + extras
+        val reordered = if (shouldRemoveMissingLocal) remoteOrderedRepos + extras.filter { it.isLocalImport() } else remoteOrderedRepos + extras
         if (reordered.map { it.id } != currentRepos.map { it.id }) {
             dataStore.saveRepositories(reordered)
         }
@@ -539,6 +618,7 @@ class PluginManager @Inject constructor(
             val repo = dataStore.repositories.first().find { it.id == repoId }
                 ?: return@withContext Result.failure(Exception("Repository not found"))
 
+            if (repo.isLocalImport()) return@withContext Result.failure(Exception("Re-import the local plugin file to update"))
             if (repo.type == RepositoryType.EXTERNAL_DEX) {
                 return@withContext refreshExternalRepository(repo)
             }

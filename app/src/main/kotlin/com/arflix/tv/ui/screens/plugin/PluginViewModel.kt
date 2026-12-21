@@ -3,6 +3,11 @@ package com.arflix.tv.ui.screens.plugin
 import com.arflix.tv.R
 
 import android.content.Context
+import android.net.Uri
+import android.provider.OpenableColumns
+import com.arflix.tv.core.plugin.LocalPluginPackage
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 
@@ -102,6 +107,37 @@ class PluginViewModel @Inject constructor(
             PluginUiEvent.ConfirmPendingScraperEnable -> confirmPendingScraperEnable()
             PluginUiEvent.DismissPendingScraperEnable -> dismissPendingScraperEnable()
             PluginUiEvent.ResetAllPlugins -> resetAllPlugins()
+        }
+    }
+
+    val supportsLocalImport: Boolean get() = pluginManager.supportsLocalImport
+
+    fun localFilePickerUnavailable() {
+        _uiState.update { it.copy(errorMessage = PluginMessage(R.string.plugin_local_picker_unavailable)) }
+    }
+
+    fun importLocalPlugin(uri: Uri) {
+        if (_uiState.value.isAddingRepo || !supportsLocalImport) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isAddingRepo = true, errorMessage = null, successMessage = null) }
+            try {
+                val (name, bytes) = withContext(Dispatchers.IO) {
+                    val resolver = context.contentResolver
+                    val name = resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+                        ?.use { cursor -> if (cursor.moveToFirst()) cursor.getString(0) else null }
+                        ?: error("Missing file name")
+                    val data = resolver.openInputStream(uri)?.use { LocalPluginPackage.readBounded(it) }
+                        ?: error("Cannot open file")
+                    name to data
+                }
+                val repo = pluginManager.importLocalPlugin(name, bytes).getOrThrow()
+                _uiState.update { it.copy(successMessage = PluginMessage(R.string.plugin_local_success, listOf(repo.scraperCount))) }
+            } catch (e: Exception) {
+                if (e is kotlinx.coroutines.CancellationException) throw e
+                _uiState.update { it.copy(errorMessage = PluginMessage(R.string.plugin_error_add_repo, listOf(e.message.orEmpty()))) }
+            } finally {
+                _uiState.update { it.copy(isAddingRepo = false) }
+            }
         }
     }
 

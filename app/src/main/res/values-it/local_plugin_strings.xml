@@ -1,0 +1,5 @@
+<resources>
+    <string name="plugin_local_import">Importa file locale (.js / .zip)</string>
+    <string name="plugin_local_success">Importati %1$d provider. Abilitali manualmente dopo aver controllato il codice.</string>
+    <string name="plugin_local_picker_unavailable">Nessun selettore file disponibile su questo dispositivo.</string>
+</resources>

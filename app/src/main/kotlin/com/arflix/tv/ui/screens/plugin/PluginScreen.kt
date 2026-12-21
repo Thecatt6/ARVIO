@@ -2,6 +2,8 @@ package com.arflix.tv.ui.screens.plugin
 
 import android.content.Context
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -78,6 +80,9 @@ fun PluginScreen(
 ) {
     val uiState by viewModel.uiState.collectAsState()
     var showAddDialog by remember { mutableStateOf(false) }
+    val localPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) viewModel.importLocalPlugin(uri)
+    }
     var showResetDialog by remember { mutableStateOf(false) }
     var repoToDelete by remember { mutableStateOf<PluginRepository?>(null) }
     val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
@@ -379,7 +384,14 @@ fun PluginScreen(
             },
             onDismiss = {
                 showAddDialog = false
-            }
+            },
+            onImport = if (viewModel.supportsLocalImport) {
+                {
+                    showAddDialog = false
+                    try { localPicker.launch(arrayOf("*/*")) }
+                    catch (_: android.content.ActivityNotFoundException) { viewModel.localFilePickerUnavailable() }
+                }
+            } else null
         )
     }
 
@@ -480,7 +492,8 @@ fun FocusableSettingsToggleRow(
 @Composable
 fun AddRepoDialog(
     onSave: (String) -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    onImport: (() -> Unit)? = null
 ) {
     HideDialogSystemBars()
     var value by remember { mutableStateOf("") }
@@ -552,6 +565,21 @@ fun AddRepoDialog(
                         onValues = { values -> values.firstOrNull()?.trim()?.takeIf { it.isNotEmpty() }?.let { value = it } },
                     )
 
+                    if (onImport != null) {
+                        Spacer(modifier = Modifier.height(12.dp))
+                        var importFocused by remember { mutableStateOf(false) }
+                        Box(
+                            modifier = Modifier.fillMaxWidth()
+                                .onFocusChanged { importFocused = it.isFocused }
+                                .clip(RoundedCornerShape(8.dp))
+                                .border(if (importFocused) 2.dp else 1.dp, if (importFocused) Pink else TextSecondary.copy(alpha = 0.3f), RoundedCornerShape(8.dp))
+                                .clickable { onImport() }
+                                .padding(12.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(stringResource(R.string.plugin_local_import), color = TextPrimary, style = ArflixTypography.button)
+                        }
+                    }
                     Spacer(modifier = Modifier.height(20.dp))
 
                     Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.fillMaxWidth()) {

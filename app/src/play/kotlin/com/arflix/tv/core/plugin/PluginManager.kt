@@ -23,6 +23,11 @@ class PluginManager @Inject constructor() {
 
     val enabledScrapers: Flow<List<ScraperInfo>> = flowOf(emptyList())
 
+    val supportsLocalImport: Boolean = false
+
+    suspend fun importLocalPlugin(filename: String, bytes: ByteArray): Result<PluginRepository> =
+        Result.failure(Exception("Plugins are not supported in this version"))
+
     suspend fun addRepository(manifestUrl: String): Result<PluginRepository> {
         return Result.failure(Exception("Plugins are not supported in this version"))
     }

@@ -21,6 +21,10 @@ enum class RepositoryType {
     }
 }
 
+/** Local imports are device-specific and must never be treated as HTTP repositories. */
+const val LOCAL_PLUGIN_PREFIX = "local-plugin:"
+fun PluginRepository.isLocalImport(): Boolean = url.startsWith(LOCAL_PLUGIN_PREFIX)
+
 /** The JS plugin type's stored name from earlier versions (kept for saved data). */
 const val LEGACY_JS_PLUGIN_NAME = "NU" + "VIO_JS"
 

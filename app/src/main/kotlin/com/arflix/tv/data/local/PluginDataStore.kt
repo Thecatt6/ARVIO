@@ -99,6 +99,19 @@ class PluginDataStore @Inject constructor(
         }
     }
 
+    /** Publish a complete local installation in one preferences transaction. */
+    suspend fun installLocalRepository(repo: PluginRepository, scrapers: List<ScraperInfo>) {
+        store().edit { prefs ->
+            val repoAdapter = moshi.adapter<List<PluginRepository>>(repoListType)
+            val scraperAdapter = moshi.adapter<List<ScraperInfo>>(scraperListType)
+            val repos = prefs[repositoriesKey]?.let { repoAdapter.fromJson(it) } ?: emptyList()
+            val current = prefs[scrapersKey]?.let { scraperAdapter.fromJson(it) } ?: emptyList()
+            require(repos.none { it.id == repo.id }) { "Plugin already imported" }
+            prefs[repositoriesKey] = repoAdapter.toJson(repos + repo)
+            prefs[scrapersKey] = scraperAdapter.toJson(current + scrapers)
+        }
+    }
+
     suspend fun addRepository(repo: PluginRepository) {
 
 
