@@ -42,6 +42,7 @@ interface SupabaseApi {
         @Header("Authorization") auth: String,
         @Header("apikey") apiKey: String = Constants.SUPABASE_API_KEY,
         @Header("Prefer") prefer: String = "resolution=merge-duplicates",
+        @Query("on_conflict") onConflict: String? = if (Constants.USE_PERSONAL_SUPABASE) "user_id,profile_id,media_type,show_tmdb_id,season,episode,source" else null,
         @Body item: WatchHistoryRecord
     )
 
@@ -227,6 +228,7 @@ interface SupabaseApi {
         @Header("Authorization") auth: String,
         @Header("apikey") apiKey: String = Constants.SUPABASE_API_KEY,
         @Header("Prefer") prefer: String = "resolution=merge-duplicates",
+        @Query("on_conflict") onConflict: String? = if (Constants.USE_PERSONAL_SUPABASE) "user_id,tmdb_id,media_type,season,episode" else null,
         @Body record: EpisodeProgressRecord
     )
 

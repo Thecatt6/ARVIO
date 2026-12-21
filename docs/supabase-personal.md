@@ -19,3 +19,25 @@ upstream-only endpoints are not configured for a personal backend.
 This change does **not** create the database schema, storage policies or RPC
 functions required by cloud sync. Those need a separate migration before using
 the full feature against an empty project.
+
+## Initialize an empty personal Supabase project
+
+1. Open the **SQL Editor** in your project's Supabase dashboard.
+2. Run the entire `supabase/personal/bootstrap.sql` as one query. It is
+   transactional and designed for a new project (PostgreSQL 15+).
+   Do not separately execute the older incremental migrations; they assume
+   tables that did not ship with the original repository.
+3. Run `supabase/personal/verify.sql`. All 16 listed public tables should
+   have RLS enabled and forced, no SELECT permission for `anon`, and at
+   least one policy. The avatar bucket should be private. All six client RPCs
+   should deny anonymous execution.
+4. Build ARVIO with your local project URL and publishable key. Register in
+   the app, confirm the email if required, and sign in on a second device using
+   the same account. First test history, watched status, profiles/settings
+   and a small set of non-sensitive addon configurations.
+
+The bootstrap intentionally excludes upstream-only device pairing, telemetry
+and Netlify endpoints. Account snapshots and delta sync reuse the existing
+repository migrations, while the initial tables, grants and avatar policies
+are created explicitly. Existing Supabase projects require a separate migration
+review; do not use this script to convert an unrelated production database.
