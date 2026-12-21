@@ -94,7 +94,6 @@ class TraktRepository @Inject constructor(
     // User ID key for Supabase sync (shared across profiles)
     private val USER_ID_KEY = stringPreferencesKey("user_id")
     private val clientId = Constants.TRAKT_CLIENT_ID
-    private val clientSecret = Constants.TRAKT_CLIENT_SECRET
     private val PERSONAL_LIST_PAGE_SIZE = 100
     // Profile-scoped preference keys - each profile has its own Trakt connection
     private fun accessTokenKey() = profileManager.profileStringKey("trakt_access_token")
@@ -216,34 +215,18 @@ class TraktRepository @Inject constructor(
     private val deviceActivation = TraktDeviceActivation()
 
     suspend fun getDeviceCode(): TraktDeviceCode = deviceActivation.request {
-        check(clientId.isNotBlank() && clientSecret.isNotBlank()) { "Trakt credentials missing in this APK" }
+        check(clientId.isNotBlank()) { "Trakt credentials missing in this APK" }
         traktAuthApi.getDeviceCode(DeviceCodeRequest(clientId))
     }
 
     suspend fun pollForToken(deviceCode: String): TraktToken {
         val profileId = currentProfileId()
-        val token = requestTraktToken(
-            directFallback = {
-                traktAuthApi.pollToken(
-                    TokenPollRequest(
-                        code = deviceCode,
-                        clientId = clientId,
-                        clientSecret = clientSecret
-                    )
-                )
-            }
+        check(clientId.isNotBlank()) { "Trakt credentials missing in this APK" }
+        val token = traktAuthApi.pollToken(
+            TokenPollRequest(code = deviceCode, clientId = clientId)
         )
         traktSession.save(token, profileId)
         return token
-    }
-
-    private suspend fun requestTraktToken(
-        directFallback: suspend () -> TraktToken
-    ): TraktToken {
-        if (clientSecret.isBlank()) {
-            throw IllegalStateException("Trakt credentials missing in this APK")
-        }
-        return directFallback()
     }
 
     suspend fun refreshTokenIfNeeded(force: Boolean = false, rejectedAccessToken: String? = null): String? =

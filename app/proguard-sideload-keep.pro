@@ -24,3 +24,10 @@
 }
 
 -keep class coil.** { *; }
+
+# Dynamically loaded CloudStream extensions may reference Material widgets that
+# are never referenced statically by ARVIO itself.
+-keep class com.google.android.material.** { *; }
+-keep interface com.google.android.material.** { *; }
+-keep class androidx.fragment.** { *; }
+-keep class androidx.appcompat.** { *; }

@@ -7,6 +7,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 
 import com.arflix.tv.core.plugin.PluginManager
+import com.arflix.tv.domain.model.RepositoryType
 
 
 
@@ -82,11 +83,18 @@ class PluginViewModel @Inject constructor(
         }
     }
 
+    fun openExtensionSettings(context: Context, scraperId: String) {
+        pluginManager.launchExtensionSettings(context, scraperId)
+    }
+
     fun onEvent(event: PluginUiEvent) {
         when (event) {
             is PluginUiEvent.AddRepository -> addRepository(event.url)
             is PluginUiEvent.RemoveRepository -> removeRepository(event.repoId)
             is PluginUiEvent.RefreshRepository -> refreshRepository(event.repoId)
+            is PluginUiEvent.OpenExtensionPicker -> openExtensionPicker(event.repoId)
+            is PluginUiEvent.ConfirmExtensionSelection -> applyExtensionSelection(event.repoId, event.selectedIds)
+            PluginUiEvent.DismissExtensionPicker -> _uiState.update { it.copy(extensionPicker = null) }
             is PluginUiEvent.ToggleScraper -> toggleScraper(event.scraperId, event.enabled)
             is PluginUiEvent.ToggleAllScrapersForRepo -> toggleAllScrapersForRepo(event.repoId, event.enabled)
             is PluginUiEvent.TestScraper -> testScraper(event.scraperId)
@@ -121,12 +129,13 @@ class PluginViewModel @Inject constructor(
                     _uiState.update {
                         it.copy(
                             isAddingRepo = false,
-                            successMessage = PluginMessage(
+                            successMessage = if (repo.type == RepositoryType.EXTERNAL_DEX) null else PluginMessage(
                                 R.string.plugin_repo_added_with_providers,
                                 listOf(repo.scraperCount)
                             )
                         )
                     }
+                    if (repo.type == RepositoryType.EXTERNAL_DEX) openExtensionPicker(repo.id, repo.name)
                 },
                 onFailure = { e ->
                     _uiState.update {
@@ -138,6 +147,43 @@ class PluginViewModel @Inject constructor(
                             )
                         )
                     }
+                }
+            )
+        }
+    }
+
+    private fun openExtensionPicker(repoId: String, repoName: String? = null) {
+        if (_uiState.value.isLoading) return
+        _uiState.update { it.copy(isLoading = true, errorMessage = null, successMessage = null) }
+        viewModelScope.launch {
+            val result = pluginManager.getExternalExtensionChoices(repoId)
+            result.fold(
+                onSuccess = { choices ->
+                    val name = repoName ?: _uiState.value.repositories.find { it.id == repoId }?.name.orEmpty()
+                    _uiState.update { it.copy(isLoading = false, extensionPicker = ExtensionPickerState(repoId, name, choices)) }
+                },
+                onFailure = { e ->
+                    _uiState.update { it.copy(isLoading = false, errorMessage = PluginMessage(R.string.plugin_error_add_repo, listOf(e.message.orEmpty()))) }
+                }
+            )
+        }
+    }
+
+    private fun applyExtensionSelection(repoId: String, selection: Set<String>) {
+        if (_uiState.value.isLoading) return
+        _uiState.update { it.copy(isLoading = true, extensionPicker = null, errorMessage = null, successMessage = null) }
+        viewModelScope.launch {
+            val result = pluginManager.applyExternalExtensionSelection(repoId, selection)
+            result.fold(
+                onSuccess = { applied ->
+                    _uiState.update { it.copy(
+                        isLoading = false,
+                        successMessage = PluginMessage(R.string.cs3_installed_count, listOf(applied.installedCount)),
+                        errorMessage = if (applied.failedCount > 0) PluginMessage(R.string.cs3_install_failed, listOf(applied.failedCount)) else null
+                    ) }
+                },
+                onFailure = { e ->
+                    _uiState.update { it.copy(isLoading = false, errorMessage = PluginMessage(R.string.plugin_error_add_repo, listOf(e.message.orEmpty()))) }
                 }
             )
         }

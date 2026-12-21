@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="cs3_repo_notice">CloudStream 3 repositories (repo.json or plugins.json) are supported. Extensions run third-party code with app permissions. Install only trusted repositories; new CS3 extensions are disabled until you enable them.</string>
+    <string name="cs3_working">Updating plugin repositories…</string>
+    <string name="cs3_test">Test extension</string>
+    <string name="cs3_testing">Testing extension…</string>
+    <string name="cs3_settings_loading">Loading extension settings…</string>
+    <string name="cs3_settings_unavailable">This extension has no available settings.</string>
+    <string name="cs3_settings_failed">This extension uses settings that are not compatible with ARVIO.</string>
+    <string name="cs3_manage_extensions">Manage extensions</string>
+    <string name="cs3_select_explanation">Select the extensions to install. Uncheck installed extensions to uninstall them. Nothing is downloaded until you confirm.</string>
+    <string name="cs3_installed">Installed</string>
+    <string name="cs3_not_installed">Not installed</string>
+    <string name="cs3_unavailable">Unavailable</string>
+    <string name="cs3_selected_count">Selected: %1$d</string>
+    <string name="cs3_apply_selection">Apply</string>
+    <string name="cs3_installed_count">Installed extensions: %1$d</string>
+    <string name="cs3_install_failed">Could not download %1$d extension(s).</string>
+</resources>

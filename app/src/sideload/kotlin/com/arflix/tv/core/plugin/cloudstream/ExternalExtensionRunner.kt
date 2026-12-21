@@ -26,6 +26,7 @@ import com.arflix.tv.core.tmdb.TmdbMetadataService
 import com.arflix.tv.core.tmdb.TmdbService
 import com.arflix.tv.domain.model.ContentType
 import com.arflix.tv.domain.model.LocalScraperResult
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -64,27 +65,29 @@ class ExternalExtensionRunner @Inject constructor(
         season: Int?,
         episode: Int?
     ): List<LocalScraperResult> = withContext(Dispatchers.IO) {
-        extensionLoader.ensureExtractorsLoaded(listOf(scraperId))
-
-        val api = extensionLoader.getApi(scraperId)
-        if (api == null) {
-            Log.e(TAG, "No API loaded for scraper: $scraperId")
-            return@withContext emptyList()
-        }
-
-        try {
-            executeInternal(api, tmdbId, mediaType, season, episode)
-        } catch (e: Exception) {
-            Log.e(TAG, "Extension ${api.name} failed: ${e.javaClass.simpleName}: ${e.message}", e)
-            emptyList()
-        } catch (e: Error) {
-            val missing = extractMissingClass(e)
-            if (missing != null) {
-                Log.e(TAG, "Extension ${api.name} MISSING CLASS: $missing", e)
-            } else {
-                Log.e(TAG, "Extension ${api.name} linkage error: ${e.javaClass.simpleName}: ${e.message}", e)
-            }
-            emptyList()
+        if (tmdbId.toIntOrNull()?.let { it > 0 } != true) return@withContext emptyList()
+        val apis = extensionLoader.loadExtension(scraperId)
+        if (apis.isEmpty()) return@withContext emptyList()
+        coroutineScope {
+            apis.map { api ->
+                async {
+                    try {
+                        executeInternal(api, tmdbId, mediaType, season, episode)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        if (e is CancellationException) throw e
+                        Log.e(TAG, "Extension ${api.name} failed: ${e.javaClass.simpleName}", e)
+                        emptyList()
+                    } catch (e: LinkageError) {
+                        Log.e(TAG, "Extension ${api.name} linkage error", e)
+                        emptyList()
+                    } catch (e: NotImplementedError) {
+                        Log.w(TAG, "Extension ${api.name} does not implement this operation")
+                        emptyList()
+                    }
+                }
+            }.awaitAll().flatten().distinctBy { Triple(it.url, it.name, it.headers) }
         }
     }
 
@@ -96,37 +99,28 @@ class ExternalExtensionRunner @Inject constructor(
         episode: Int?,
         diagnostics: TestDiagnostics
     ): List<LocalScraperResult> = withContext(Dispatchers.IO) {
-        extensionLoader.ensureExtractorsLoaded(listOf(scraperId), diagnostics)
-
         diagnostics.addStep("Loading DEX extension...")
         val apis = extensionLoader.loadExtensionWithDiagnostics(scraperId, diagnostics)
-        val api = apis.firstOrNull()
-
-        if (api == null) {
-            diagnostics.addStep("No MainAPI available after load")
-            return@withContext emptyList()
-        }
-
-        diagnostics.addStep("Using MainAPI: ${api.name} (${api.javaClass.simpleName})")
-        val isTmdb = api is TmdbProvider
-        diagnostics.addStep("Provider type: ${if (isTmdb) "TmdbProvider" else "search-based"}")
-
+        if (apis.isEmpty()) return@withContext emptyList()
         withTimeoutOrNull(EXECUTION_TIMEOUT_MS) {
-            try {
-                if (isTmdb) {
-                    executeTmdbProviderWithDiagnostics(api, tmdbId, mediaType, season, episode, diagnostics)
-                } else {
-                    executeSearchBasedWithDiagnostics(api, tmdbId, mediaType, season, episode, diagnostics)
+            apis.flatMap { api ->
+                diagnostics.addStep("Executing provider: ${api.name}")
+                val result = try {
+                    executeInternal(api, tmdbId, mediaType, season, episode, diagnostics)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    diagnostics.addStep("Provider error: ${e.javaClass.simpleName}")
+                    emptyList()
+                } catch (e: LinkageError) {
+                    diagnostics.addStep("Provider linkage error: ${e.javaClass.simpleName}")
+                    emptyList()
+                } catch (e: NotImplementedError) {
+                    diagnostics.addStep("Provider operation not implemented")
+                    emptyList()
                 }
-            } catch (e: Error) {
-                Log.e(TAG, "Diagnostic ${api.name} error: ${e.javaClass.simpleName}: ${e.message}", e)
-                diagnostics.addStep("Runtime error: ${e.javaClass.simpleName}")
-                diagnostics.addStep("Detail: ${e.message?.take(300)}")
-                emptyList()
-            } catch (e: Exception) {
-                Log.e(TAG, "Diagnostic ${api.name} exception: ${e.javaClass.simpleName}: ${e.message}", e)
-                diagnostics.addStep("Runtime exception: ${e.javaClass.simpleName}: ${e.message?.take(300)}")
-                emptyList()
+                diagnostics.addStep("${api.name}: ${result.size} streams")
+                result
             }
         } ?: run {
             diagnostics.addStep("TIMEOUT after ${EXECUTION_TIMEOUT_MS}ms")
@@ -182,6 +176,7 @@ class ExternalExtensionRunner @Inject constructor(
                 callback = { links.add(it) }
             )
         } catch (e: Throwable) {
+            if (e is CancellationException) throw e
             diagnostics.addStep("loadLinks THREW: ${e.javaClass.simpleName}: ${e.message?.take(120)}")
             false
         }
@@ -244,6 +239,7 @@ class ExternalExtensionRunner @Inject constructor(
                     httpLog.add("← ${resp.code} (${resp.body?.contentLength() ?: "?"} bytes)")
                     resp
                 } catch (e: Exception) {
+                    if (e is CancellationException) throw e
                     httpLog.add("← FAILED: ${e.javaClass.simpleName}: ${e.message?.take(80)}")
                     throw e
                 }
@@ -255,6 +251,7 @@ class ExternalExtensionRunner @Inject constructor(
         var searchResults = try {
             api.search(title, 1)?.items
         } catch (e: Exception) {
+            if (e is CancellationException) throw e
             diagnostics.addStep("search() THREW: ${e.javaClass.simpleName}: ${e.message?.take(120)}")
             null
         } catch (e: Error) {
@@ -283,6 +280,7 @@ class ExternalExtensionRunner @Inject constructor(
             searchResults = try {
                 api.search(simplified, 1)?.items
             } catch (e: Exception) {
+                if (e is CancellationException) throw e
                 diagnostics.addStep("search(simplified) THREW: ${e.javaClass.simpleName}: ${e.message?.take(120)}")
                 null
             } catch (e: Error) {
@@ -344,12 +342,13 @@ class ExternalExtensionRunner @Inject constructor(
         tmdbId: String,
         mediaType: String,
         season: Int?,
-        episode: Int?
+        episode: Int?,
+        diagnostics: TestDiagnostics? = null
     ): List<LocalScraperResult> {
         if (api is TmdbProvider) {
             return executeTmdbProvider(api, tmdbId, mediaType, season, episode)
         }
-        return executeSearchBased(api, tmdbId, mediaType, season, episode)
+        return executeSearchBased(api, tmdbId, mediaType, season, episode, diagnostics)
     }
 
     /**
@@ -383,6 +382,7 @@ class ExternalExtensionRunner @Inject constructor(
         val loadResponse = try {
             api.load(loadJson)
         } catch (e: Exception) {
+            if (e is CancellationException) throw e
             Log.w(TAG, "TmdbProvider ${api.name} load(json) threw: ${e.javaClass.simpleName}: ${e.message?.take(100)}")
             null
         } catch (e: Error) {
@@ -411,6 +411,7 @@ class ExternalExtensionRunner @Inject constructor(
         val fallbackResponse = try {
             api.load(tmdbUrl)
         } catch (e: Exception) {
+            if (e is CancellationException) throw e
             Log.w(TAG, "TmdbProvider ${api.name} fallback load(url) threw: ${e.javaClass.simpleName}: ${e.message?.take(100)}")
             null
         } catch (e: Error) { null }
@@ -449,6 +450,7 @@ class ExternalExtensionRunner @Inject constructor(
                 )
                 true
             } catch (e: Exception) {
+                if (e is CancellationException) throw e
                 Log.w(TAG, "TmdbProvider ${api.name} loadLinks threw: ${e.javaClass.simpleName} (${links.size} links collected)")
                 false
             } catch (e: Error) {
@@ -467,7 +469,7 @@ class ExternalExtensionRunner @Inject constructor(
         }
 
         Log.d(TAG, "TmdbProvider ${api.name}: ${links.size} links, ${subtitles.size} subs")
-        return links.filterValid().map { link -> link.toLocalScraperResult(api.name) }
+        return links.filterValid().map { link -> link.toLocalScraperResult(api.name, synchronized(subtitles) { subtitles.toList() }) }
     }
 
     private suspend fun executeSearchBased(
@@ -475,19 +477,31 @@ class ExternalExtensionRunner @Inject constructor(
         tmdbId: String,
         mediaType: String,
         season: Int?,
-        episode: Int?
+        episode: Int?,
+        diagnostics: TestDiagnostics? = null
     ): List<LocalScraperResult> {
         val contentType = when (mediaType.lowercase()) {
             "movie" -> ContentType.MOVIE
             else -> ContentType.SERIES
         }
+        diagnostics?.addStep("Fetching TMDB metadata…")
+        tmdbMetadataService.configurationProblem()?.let {
+            diagnostics?.addStep(it)
+            Log.w(TAG, it)
+            return emptyList()
+        }
         val enrichment = tmdbMetadataService.fetchEnrichment(tmdbId, contentType)
         if (enrichment == null) {
+            diagnostics?.addStep("TMDB metadata unavailable")
             Log.e(TAG, "Failed to fetch TMDB enrichment for $tmdbId")
             return emptyList()
         }
 
-        val title = enrichment.localizedTitle ?: return emptyList()
+        val title = enrichment.localizedTitle ?: run {
+            diagnostics?.addStep("TMDB returned no title")
+            return emptyList()
+        }
+        diagnostics?.addStep("TMDB title: $title")
         val year = enrichment.releaseInfo?.take(4)?.toIntOrNull()
 
         // Build candidate titles for multi-language matching: primary localized title,
@@ -547,6 +561,7 @@ class ExternalExtensionRunner @Inject constructor(
             }
         }
 
+        diagnostics?.addStep("Search results: ${searchResults?.size ?: 0}; unreachable=$hostDead, unsupported=$unsupported")
         if (searchResults.isNullOrEmpty()) {
             when {
                 hostDead -> Log.w(TAG, "SearchBased ${api.name}: host unreachable, skipping (primary=\"$title\")")
@@ -571,6 +586,7 @@ class ExternalExtensionRunner @Inject constructor(
         val loadResponse = try {
             api.load(bestMatch.url)
         } catch (e: Exception) {
+            if (e is CancellationException) throw e
             Log.e(TAG, "SearchBased ${api.name} load() threw: ${e.javaClass.simpleName}: ${e.message}", e)
             null
         } catch (e: Error) {
@@ -602,6 +618,7 @@ class ExternalExtensionRunner @Inject constructor(
                     callback = { links.add(it) }
                 )
             } catch (e: Exception) {
+                if (e is CancellationException) throw e
                 Log.e(TAG, "SearchBased ${api.name} loadLinks threw: ${e.javaClass.simpleName}: ${e.message}", e)
                 false
             } catch (e: Error) {
@@ -620,7 +637,7 @@ class ExternalExtensionRunner @Inject constructor(
         }
 
         Log.d(TAG, "SearchBased ${api.name}: ${links.size} links, ${subtitles.size} subs")
-        return links.filterValid().map { link -> link.toLocalScraperResult(api.name) }
+        return links.filterValid().map { link -> link.toLocalScraperResult(api.name, synchronized(subtitles) { subtitles.toList() }) }
     }
 
     /** Extract year from SearchResponse concrete types (not in the interface). */
@@ -703,6 +720,7 @@ class ExternalExtensionRunner @Inject constructor(
         Log.e(TAG, "SearchBased ${api.name}: search() not implemented; skipping provider")
         SearchOutcome(null, unsupported = true)
     } catch (e: Exception) {
+        if (e is CancellationException) throw e
         Log.e(TAG, "SearchBased ${api.name} search(\"$query\") threw: ${e.javaClass.simpleName}: ${e.message}", e)
         SearchOutcome(null)
     } catch (e: Error) {
@@ -769,27 +787,22 @@ class ExternalExtensionRunner @Inject constructor(
 
         // 3. Fallback: Check if the episode name contains the episode number
         if (episode != null) {
-            val epStr1 = "Episode $episode"
-            val epStr2 = "Ep. $episode"
-            val epStr3 = "Ep $episode"
-            val epStr4 = "E$episode"
+            val episodePattern = Regex("""(?:^|\b)(?:episode|ep\.?|e)\s*0*$episode(?!\d)""", RegexOption.IGNORE_CASE)
             episodes.firstOrNull { ep ->
-                val epName = ep.name
-                ep.season == null && ep.episode == null && epName != null &&
-                (epName.contains(epStr1, ignoreCase = true) ||
-                 epName.contains(epStr2, ignoreCase = true) ||
-                 epName.contains(epStr3, ignoreCase = true) ||
-                 epName.contains(epStr4, ignoreCase = true))
+                (season == null || season == 1) &&
+                    ep.season == null && ep.episode == null &&
+                    ep.name?.let(episodePattern::containsMatchIn) == true
             }?.let { return it }
         }
 
         // 4. Ultimate fallback: Use array index if season == 1 (or season is null)
-        if (episode != null && episode > 0) {
+        if ((season == null || season == 1) && episode != null && episode > 0) {
             val index = episode - 1
             if (index < episodes.size) {
                 val candidate = episodes[index]
                 // Only use this fallback if the candidate doesn't explicitly declare itself as a DIFFERENT episode
-                if (candidate.episode == null || candidate.episode == episode) {
+                if ((candidate.season == null || candidate.season == season) &&
+                    (candidate.episode == null || candidate.episode == episode)) {
                     return candidate
                 }
             }
@@ -881,7 +894,7 @@ class ExternalExtensionRunner @Inject constructor(
         }
     }
 
-    private fun ExtractorLink.toLocalScraperResult(providerName: String): LocalScraperResult {
+    private fun ExtractorLink.toLocalScraperResult(providerName: String, subtitleFiles: List<SubtitleFile> = emptyList()): LocalScraperResult {
         val qualityStr = Qualities.getStringByInt(quality).ifEmpty { null }
         val streamType = when (type) {
             ExtractorLinkType.M3U8 -> "hls"
@@ -900,7 +913,10 @@ class ExternalExtensionRunner @Inject constructor(
             quality = qualityStr,
             type = streamType,
             headers = allHeaders.ifEmpty { null },
-            provider = providerName
+            provider = providerName,
+            subtitles = subtitleFiles.filter { it.url.startsWith("http://") || it.url.startsWith("https://") }
+                .map { com.arflix.tv.domain.model.LocalScraperSubtitle(it.url, it.lang) }
+                .distinct()
         )
     }
 }

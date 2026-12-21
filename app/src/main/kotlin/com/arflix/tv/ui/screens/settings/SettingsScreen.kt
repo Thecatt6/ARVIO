@@ -571,13 +571,13 @@ internal fun centeredScrollOffset(viewportSize: Int, itemSize: Int): Int =
     else -((viewportSize - itemSize) / 2)
 
 /**
- * Builds the Trakt activation URL that already carries the user code, e.g.
- * `https://trakt.tv/activate/AB12CD34`. Trakt redirects such a link to its sign-in page and keeps
- * the code in `callbackURL`, so the user never has to type it. Falls back to the plain
- * verification URL when no code is available yet.
+ * Preserve the verification URL returned by modern Trakt OAuth. The old activation
+ * page supported a code in its path; do not assume the new auth service supports that.
  */
 internal fun traktActivationUrl(verificationUrl: String, userCode: String): String {
-    val base = verificationUrl.trim().trimEnd('/')
+    val url = verificationUrl.trim()
+    val base = url.trimEnd('/')
+    if (base != "https://trakt.tv/activate") return url
     val code = userCode.trim()
     if (base.isEmpty()) return ""
     return if (code.isEmpty()) base else "$base/$code"
@@ -3732,14 +3732,10 @@ fun SettingsScreen(
                 userCode = traktCode.userCode,
                 // Same split Plex already makes: the TV tells you to scan, the phone tells you to
                 // tap. Deliberately service-neutral names so SIMKL can reuse them.
-                instruction = if (LocalDeviceType.current.isTouchDevice()) {
-                    stringResource(R.string.settings_activation_instruction_touch)
-                } else {
-                    stringResource(
-                        R.string.settings_activation_instruction_tv,
-                        traktCode.verificationUrl
-                    )
-                },
+                instruction = stringResource(
+                    R.string.settings_activation_visit_instruction,
+                    traktCode.verificationUrl
+                ),
                 onOpenUrl = {
                     openExternalUrl(
                         context,
@@ -3747,7 +3743,7 @@ fun SettingsScreen(
                     )
                 },
                 openUrlLabel = stringResource(R.string.settings_open_trakt_page),
-                showCopyCode = false,
+                showCopyCode = true,
                 qrData = traktActivationUrl(traktCode.verificationUrl, traktCode.userCode),
                 expiresAtMillis = uiState.traktCodeExpiresAtMillis,
                 outcome = uiState.traktAuthOutcome,

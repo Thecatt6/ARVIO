@@ -558,6 +558,7 @@ ksp {
     implementation("org.nanohttpd:nanohttpd:2.3.1")
 
     // Plugin system dependencies (Sideload flavor only)
+    add("sideloadImplementation", "com.google.android.material:material:1.14.0") // Native extension settings dialogs
     add("sideloadImplementation", files("libs/quickjs-kt-android-1.0.5-arvio.aar"))
     add("sideloadImplementation", "com.fasterxml.jackson.core:jackson-databind:2.17.0")
     add("sideloadImplementation", "com.fasterxml.jackson.module:jackson-module-kotlin:2.17.0")
@@ -609,6 +610,8 @@ secrets {
     ignoreList.add("sdk.*")
     ignoreList.add("APP_ANON_KEY")
     ignoreList.add("SIMKL_CLIENT_SECRET")
+    // Native Trakt device authorization must not ship a confidential client secret.
+    ignoreList.add("TRAKT_CLIENT_SECRET")
     ignoreList.add("SENTRY_DSN")
     ignoreList.add("TELEGRAM_API_ID")
     ignoreList.add("TELEGRAM_API_HASH")
@@ -642,7 +645,6 @@ val validateReleaseCloudSecrets = tasks.register("validateReleaseCloudSecrets") 
         val appAnonKey = localSecretValue("APP_ANON_KEY").ifBlank { localSecretValue("SUPABASE_ANON_KEY") }
         val supabaseUrl = localSecretValue("SUPABASE_URL")
         val traktClientId = localSecretValue("TRAKT_CLIENT_ID")
-        val traktClientSecret = localSecretValue("TRAKT_CLIENT_SECRET")
         val telegramApiId = localSecretValue("TELEGRAM_API_ID").toIntOrNull() ?: 0
         val telegramApiHash = localSecretValue("TELEGRAM_API_HASH")
         require(telegramApiId > 0 && telegramApiHash.matches(Regex("[a-fA-F0-9]{32}"))) {
@@ -668,11 +670,9 @@ val validateReleaseCloudSecrets = tasks.register("validateReleaseCloudSecrets") 
         }
         require(
             traktClientId.length > 20 &&
-                !traktClientId.startsWith("your-", ignoreCase = true) &&
-                traktClientSecret.length > 20 &&
-                !traktClientSecret.startsWith("your-", ignoreCase = true)
+                !traktClientId.startsWith("your-", ignoreCase = true)
         ) {
-            "Release builds require real TRAKT_CLIENT_ID and TRAKT_CLIENT_SECRET values."
+            "Release builds require a real TRAKT_CLIENT_ID value."
         }
     }
 }

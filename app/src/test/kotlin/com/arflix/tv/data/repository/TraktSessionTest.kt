@@ -103,7 +103,6 @@ class TraktSessionTest {
     @Before fun setup() = runBlocking {
         mockkObject(Constants)
         every { Constants.TRAKT_CLIENT_ID } returns "test-client-id"
-        every { Constants.TRAKT_CLIENT_SECRET } returns "test-client-secret"
         mockkStatic("com.arflix.tv.util.DataStoresKt")
         every { any<Context>().traktDataStore } returns store
         profiles = mockk<ProfileManager> {

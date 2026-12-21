@@ -1,6 +1,7 @@
 package com.arflix.tv.data.api
 
 import com.google.gson.annotations.SerializedName
+import com.arflix.tv.util.Constants
 import retrofit2.http.Body
 import retrofit2.http.DELETE
 import retrofit2.http.GET
@@ -27,19 +28,19 @@ interface TraktApi {
 
     // ========== Authentication ==========
 
-    @POST("oauth/device/code")
+    @POST(Constants.TRAKT_AUTH_URL + "oauth/device/code")
     @retrofit2.http.Headers("Content-Type: application/json")
     suspend fun getDeviceCode(
         @Body request: DeviceCodeRequest
     ): TraktDeviceCode
 
-    @POST("oauth/device/token")
+    @POST(Constants.TRAKT_AUTH_URL + "oauth/device/token")
     @retrofit2.http.Headers("Content-Type: application/json")
     suspend fun pollToken(
         @Body request: TokenPollRequest
     ): TraktToken
 
-    @POST("oauth/token")
+    @POST(Constants.TRAKT_AUTH_URL + "oauth/token")
     @retrofit2.http.Headers("Content-Type: application/json")
     suspend fun refreshToken(
         @Body request: RefreshTokenRequest
@@ -528,14 +529,12 @@ data class DeviceCodeRequest(
 
 data class TokenPollRequest(
     @SerializedName("code") val code: String,
-    @SerializedName("client_id") val clientId: String,
-    @SerializedName("client_secret") val clientSecret: String
+    @SerializedName("client_id") val clientId: String
 )
 
 data class RefreshTokenRequest(
     @SerializedName("refresh_token") val refreshToken: String,
     @SerializedName("client_id") val clientId: String,
-    @SerializedName("client_secret") val clientSecret: String,
     @SerializedName("grant_type") val grantType: String = "refresh_token"
 )
 

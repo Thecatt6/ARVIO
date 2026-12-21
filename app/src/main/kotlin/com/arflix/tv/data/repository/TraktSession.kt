@@ -105,7 +105,7 @@ class TraktSession @Inject constructor(
         context.traktDataStore.edit { prefs ->
             prefs[accessKey(profileId)] = token.accessToken
             prefs[refreshKey(profileId)] = token.refreshToken
-            prefs[expiresKey(profileId)] = token.createdAt + token.expiresIn
+            prefs[expiresKey(profileId)] = (token.createdAt.takeIf { it > 0 } ?: clock() / 1000) + token.expiresIn
             prefs[updatedKey(profileId)] = System.currentTimeMillis()
             prefs.remove(reconnectKey(profileId))
             clearHealth(prefs, profileId)
@@ -161,21 +161,20 @@ class TraktSession @Inject constructor(
             val held = backoff[profileId]
             if (held?.first == current && now < held.second) return@withLock usable()
             try {
-                check(Constants.TRAKT_CLIENT_SECRET.isNotBlank()) { "Trakt credentials missing in this APK" }
+                check(Constants.TRAKT_CLIENT_ID.isNotBlank()) { "Trakt credentials missing in this APK" }
                 // Finish the bounded auth request and persist its single-use replacement even
                 // if the UI's short username timeout or a screen exit cancels the caller.
                 withContext(NonCancellable) {
                     val token = api.refreshToken(RefreshTokenRequest(
                         refreshToken = current.refresh,
-                        clientId = Constants.TRAKT_CLIENT_ID,
-                        clientSecret = Constants.TRAKT_CLIENT_SECRET
+                        clientId = Constants.TRAKT_CLIENT_ID
                     ))
                     // Do not overwrite a login or logout made during the request.
                     context.traktDataStore.edit { prefs ->
                         if (credential(prefs, profileId) == current) {
                             prefs[accessKey(profileId)] = token.accessToken
                             prefs[refreshKey(profileId)] = token.refreshToken
-                            prefs[expiresKey(profileId)] = token.createdAt + token.expiresIn
+                            prefs[expiresKey(profileId)] = (token.createdAt.takeIf { it > 0 } ?: clock() / 1000) + token.expiresIn
                             prefs[updatedKey(profileId)] = System.currentTimeMillis()
                             prefs.remove(reconnectKey(profileId))
                             clearHealth(prefs, profileId)

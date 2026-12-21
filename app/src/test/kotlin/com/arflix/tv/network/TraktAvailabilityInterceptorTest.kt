@@ -21,7 +21,7 @@ class TraktAvailabilityInterceptorTest {
         every { chain.request() } returns request
         every { chain.proceed(any()) } answers {
             val sent = firstArg<Request>()
-            if (host == "api.trakt.tv") assertTrue(sent.header("User-Agent").orEmpty().startsWith("ARVIO/"))
+            if (host in setOf("api.trakt.tv", "auth.trakt.tv")) assertTrue(sent.header("User-Agent").orEmpty().startsWith("ARVIO/"))
             else assertNull(sent.header("User-Agent"))
             original.newBuilder().request(sent).build()
         }
@@ -36,6 +36,15 @@ class TraktAvailabilityInterceptorTest {
                 assertEquals("no-store", it.header("Cache-Control"))
                 assertEquals("""{"error":"trakt_upstream_blocked"}""", it.body!!.string())
             }
+        }
+    }
+
+    @Test fun newAuthHostAlsoProtectsTokensFromEdgeDenial() {
+        response(403, "<html>Blocked</html>", "text/html", "auth.trakt.tv").use {
+            assertEquals(503, it.code)
+        }
+        response(400, """{"error":"invalid_grant"}""", host = "auth.trakt.tv").use {
+            assertEquals(400, it.code)
         }
     }
 

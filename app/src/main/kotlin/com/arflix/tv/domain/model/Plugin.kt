@@ -85,6 +85,18 @@ data class ScraperManifestInfo(
     val limited: Boolean? = null
 )
 
+/** One entry in a CloudStream repository's installation picker. */
+data class ExternalExtensionChoice(
+    val id: String,
+    val name: String,
+    val description: String,
+    val version: String,
+    val installed: Boolean,
+    val available: Boolean
+)
+
+data class ExternalExtensionSelectionResult(val installedCount: Int, val failedCount: Int)
+
 /**
  * Installed scraper info with runtime state
  */
@@ -132,8 +144,11 @@ data class LocalScraperResult(
     val seeders: Int? = null,
     val peers: Int? = null,
     val infoHash: String? = null,
-    val headers: Map<String, String>? = null
+    val headers: Map<String, String>? = null,
+    val subtitles: List<LocalScraperSubtitle> = emptyList()
 )
+
+data class LocalScraperSubtitle(val url: String, val language: String)
 
 /**
  * Manifest format for external extension repositories.

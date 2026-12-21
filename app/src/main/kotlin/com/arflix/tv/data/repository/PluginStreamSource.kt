@@ -13,5 +13,19 @@ internal fun LocalScraperResult.toStreamSource(): StreamSource = StreamSource(
     size = size ?: "",
     url = url,
     infoHash = infoHash,
-    behaviorHints = headers?.let { StreamBehaviorHints(notWebReady = false, proxyHeaders = ProxyHeaders(request = it)) }
+    behaviorHints = StreamBehaviorHints(
+        notWebReady = false,
+        proxyHeaders = headers?.let { ProxyHeaders(request = it) },
+        provider = provider,
+        language = language
+    ),
+    subtitles = subtitles.mapIndexed { index, subtitle ->
+        com.arflix.tv.data.model.Subtitle(
+            id = "plugin:${subtitle.url.hashCode()}:$index",
+            url = subtitle.url,
+            lang = subtitle.language,
+            label = subtitle.language,
+            provider = provider ?: name ?: "Plugin"
+        )
+    }
 )
