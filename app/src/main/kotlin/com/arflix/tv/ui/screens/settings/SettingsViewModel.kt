@@ -4500,6 +4500,10 @@ class SettingsViewModel @Inject constructor(
 
     fun startCloudAuth() {
         if (_uiState.value.isLoggedIn || _uiState.value.isCloudAuthWorking) return
+        if (!Constants.USE_NETLIFY_CLOUD_SYNC) {
+            openCloudEmailPasswordDialog()
+            return
+        }
         viewModelScope.launch {
             _uiState.value = _uiState.value.copy(isCloudAuthWorking = true)
             ensureCloudAuthSession(startPolling = true)
@@ -4537,6 +4541,17 @@ class SettingsViewModel @Inject constructor(
 
     fun openCloudEmailPasswordDialog() {
         if (_uiState.value.isLoggedIn) return
+        if (!Constants.USE_NETLIFY_CLOUD_SYNC) {
+            clearCloudAuthSession()
+            _uiState.value = _uiState.value.copy(
+                showCloudPairDialog = false,
+                showCloudEmailPasswordDialog = true,
+                isCloudAuthWorking = false,
+                cloudUserCode = null,
+                cloudVerificationUrl = null
+            )
+            return
+        }
         viewModelScope.launch {
             _uiState.value = _uiState.value.copy(
                 showCloudPairDialog = false,
@@ -4590,8 +4605,28 @@ class SettingsViewModel @Inject constructor(
             return
         }
 
+        if (_uiState.value.isCloudAuthWorking) return
         viewModelScope.launch {
             _uiState.value = _uiState.value.copy(isCloudAuthWorking = true)
+            if (!Constants.USE_NETLIFY_CLOUD_SYNC) {
+                val result = if (createAccount) {
+                    authRepository.signUp(trimmedEmail, password)
+                } else {
+                    authRepository.signIn(trimmedEmail, password)
+                }
+                if (result.isSuccess) {
+                    finishCloudLogin()
+                } else {
+                    _uiState.value = _uiState.value.copy(
+                        isCloudAuthWorking = false,
+                        toastMessage = result.exceptionOrNull()?.message.orMessage(
+                            SettingsMessage.Res(R.string.cloud_signin_could_not_start)
+                        ),
+                        toastType = ToastType.ERROR
+                    )
+                }
+                return@launch
+            }
             val sessionReady = ensureCloudAuthSession(startPolling = false)
             if (sessionReady.isFailure) {
                 clearCloudAuthSession()
@@ -4641,6 +4676,51 @@ class SettingsViewModel @Inject constructor(
         }
     }
 
+    private suspend fun finishCloudLogin() {
+        // TV auth previously stopped at token import, relying only on
+        // auth-state observation for restore. On slower networks/session
+        // propagation this could fail once and never retry, leaving a
+        // freshly signed-in device with empty addons/settings/CW.
+        // Now with timeout protection and retry.
+        var restoreResult = withTimeoutOrNull(15_000L) {
+            restoreCloudStateToLocalInternal(
+                silent = true,
+                pushPendingLocalFirst = false
+            )
+        } ?: CloudRestoreResult.FAILED
+        if (restoreResult == CloudRestoreResult.FAILED) {
+            delay(1200)
+            restoreResult = withTimeoutOrNull(15_000L) {
+                restoreCloudStateToLocalInternal(
+                    silent = true,
+                    pushPendingLocalFirst = false
+                )
+            } ?: CloudRestoreResult.FAILED
+        }
+
+        clearCloudAuthSession(cancelPolling = false)
+        pendingProfileSwitchAfterCloudLogin = false
+        _uiState.value = _uiState.value.copy(
+            isCloudAuthWorking = false,
+            showCloudPairDialog = false,
+            showCloudEmailPasswordDialog = false,
+            cloudUserCode = null,
+            cloudVerificationUrl = null,
+            shouldSwitchProfile = true,
+            toastMessage = SettingsMessage.Res(
+                when (restoreResult) {
+                    CloudRestoreResult.RESTORED -> R.string.settings_cloud_signed_in_restored
+                    CloudRestoreResult.NO_BACKUP -> R.string.settings_cloud_signed_in
+                    CloudRestoreResult.FAILED -> R.string.settings_cloud_signed_in_restore_failed
+                }
+            ),
+            toastType = when (restoreResult) {
+                CloudRestoreResult.FAILED -> ToastType.ERROR
+                else -> ToastType.SUCCESS
+            }
+        )
+    }
+
     private fun startCloudPolling() {
         val deviceCode = cloudDeviceCode ?: return
         cloudPollingJob?.cancel()
@@ -4675,48 +4755,7 @@ class SettingsViewModel @Inject constructor(
 
                         val tokenImport = authRepository.signInWithSessionTokens(access, refresh)
                         if (tokenImport.isSuccess) {
-                            // TV auth previously stopped at token import, relying only on
-                            // auth-state observation for restore. On slower networks/session
-                            // propagation this could fail once and never retry, leaving a
-                            // freshly signed-in device with empty addons/settings/CW.
-                            // Now with timeout protection and retry.
-                            var restoreResult = withTimeoutOrNull(15_000L) {
-                                restoreCloudStateToLocalInternal(
-                                    silent = true,
-                                    pushPendingLocalFirst = false
-                                )
-                            } ?: CloudRestoreResult.FAILED
-                            if (restoreResult == CloudRestoreResult.FAILED) {
-                                delay(1200)
-                                restoreResult = withTimeoutOrNull(15_000L) {
-                                    restoreCloudStateToLocalInternal(
-                                        silent = true,
-                                        pushPendingLocalFirst = false
-                                    )
-                                } ?: CloudRestoreResult.FAILED
-                            }
-
-                            clearCloudAuthSession(cancelPolling = false)
-                            pendingProfileSwitchAfterCloudLogin = false
-                            _uiState.value = _uiState.value.copy(
-                                isCloudAuthWorking = false,
-                                showCloudPairDialog = false,
-                                showCloudEmailPasswordDialog = false,
-                                cloudUserCode = null,
-                                cloudVerificationUrl = null,
-                                shouldSwitchProfile = true,
-                                toastMessage = SettingsMessage.Res(
-                                    when (restoreResult) {
-                                        CloudRestoreResult.RESTORED -> R.string.settings_cloud_signed_in_restored
-                                        CloudRestoreResult.NO_BACKUP -> R.string.settings_cloud_signed_in
-                                        CloudRestoreResult.FAILED -> R.string.settings_cloud_signed_in_restore_failed
-                                    }
-                                ),
-                                toastType = when (restoreResult) {
-                                    CloudRestoreResult.FAILED -> ToastType.ERROR
-                                    else -> ToastType.SUCCESS
-                                }
-                            )
+                            finishCloudLogin()
                             return@launch
                         } else {
                             _uiState.value = _uiState.value.copy(

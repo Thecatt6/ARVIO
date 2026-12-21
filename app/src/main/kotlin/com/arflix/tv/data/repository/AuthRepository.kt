@@ -576,6 +576,7 @@ class AuthRepository @Inject constructor(
         }
         return try {
             AppLogger.breadcrumb("Auth", "email_sign_in_start")
+            authDebug("sign_in_start mode=${if (Constants.USE_NETLIFY_CLOUD_SYNC) "legacy" else "direct"}")
             _authState.value = AuthState.Loading
 
             if (Constants.USE_NETLIFY_CLOUD_SYNC) {
@@ -607,11 +608,13 @@ class AuthRepository @Inject constructor(
                 _userProfile.value = profile
                 _authState.value = AuthState.Authenticated(user.id, user.email ?: normalizedEmail, profile)
                 AppLogger.breadcrumb("Auth", "email_sign_in_success")
+                authDebug("sign_in_success session=true")
                 Result.success(Unit)
             } else {
                 val message = safeErrorMessage(null, context.getString(R.string.auth_signin_failed))
                 _authState.value = AuthState.Error(message)
                 AppLogger.breadcrumb("Auth", "email_sign_in_no_session", severity = "warning")
+                authDebug("sign_in_no_session")
                 Result.failure(Exception(message))
             }
         } catch (e: Exception) {
@@ -620,6 +623,7 @@ class AuthRepository @Inject constructor(
             val message = safeErrorMessage(e, context.getString(R.string.auth_signin_failed))
             _authState.value = AuthState.Error(message)
             AppLogger.breadcrumb("Auth", "email_sign_in_failed ${e::class.java.simpleName}", severity = "warning")
+            authDebug("sign_in_failed type=${e::class.java.simpleName}")
             Result.failure(Exception(message))
         }
     }
@@ -636,6 +640,7 @@ class AuthRepository @Inject constructor(
         }
         return try {
             AppLogger.breadcrumb("Auth", "email_sign_up_start")
+            authDebug("sign_up_start mode=${if (Constants.USE_NETLIFY_CLOUD_SYNC) "legacy" else "direct"}")
             _authState.value = AuthState.Loading
 
             if (!Constants.USE_NETLIFY_CLOUD_SYNC) {
@@ -648,9 +653,10 @@ class AuthRepository @Inject constructor(
                 val session = supabase.auth.currentSessionOrNull()
                 if (session == null) {
                     _authState.value = AuthState.NotAuthenticated
+                    authDebug("sign_up_confirmation_required")
                     return Result.failure(Exception(context.getString(R.string.auth_verify_email)))
                 }
-                return signInWithSessionTokens(session.accessToken, session.refreshToken)
+                return signInWithSessionTokens(session.accessToken, session.refreshToken).also { authDebug("sign_up_session_import success=${it.isSuccess}") }
             }
 
             val tokens = createCloudAccountSession(normalizedEmail, password)
@@ -662,6 +668,7 @@ class AuthRepository @Inject constructor(
         } catch (e: Exception) {
             if (e is kotlinx.coroutines.CancellationException) throw e
 
+            authDebug("sign_up_failed type=${e::class.java.simpleName}")
             val message = safeErrorMessage(e, context.getString(R.string.auth_signup_failed))
             _authState.value = AuthState.Error(message)
             AppLogger.recordException(
@@ -988,7 +995,7 @@ class AuthRepository @Inject constructor(
             result
         } catch (e: Exception) {
             if (e is kotlinx.coroutines.CancellationException) throw e
-
+            authDebug("profile_load_failed type=${e::class.java.simpleName}")
             null
         }
     }
@@ -1012,13 +1019,17 @@ class AuthRepository @Inject constructor(
             traktRepositoryProvider.get().syncLocalTokensToProfileIfNeeded()
         } catch (e: Exception) {
         if (e is kotlinx.coroutines.CancellationException) throw e
-
+            authDebug("profile_create_failed type=${e::class.java.simpleName}")
         }
 
         return UserProfile(
             id = userId,
             email = email
         )
+    }
+
+    private fun authDebug(event: String) {
+        if (com.arflix.tv.BuildConfig.DEBUG) Log.d(TAG, event)
     }
 
     private fun safeErrorMessage(error: Exception?, fallback: String): String {
