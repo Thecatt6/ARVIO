@@ -1,4 +1,6 @@
 import java.util.Properties
+import java.util.Base64
+import groovy.json.JsonSlurper
 import java.net.URI
 import java.security.MessageDigest
 import java.nio.file.Files
@@ -125,14 +127,20 @@ android {
         buildConfigField(
             "String",
             "NETLIFY_BACKEND_URL",
-            "\"${escapeBuildConfigString(localSecretValue("NETLIFY_BACKEND_URL"))}\""
+            "\"${escapeBuildConfigString(if (usesPublishableSupabaseKey()) "" else localSecretValue("NETLIFY_BACKEND_URL"))}\""
         )
         buildConfigField(
             "String",
             "APP_ANON_KEY",
-            "\"${escapeBuildConfigString(localSecretValue("APP_ANON_KEY").ifBlank { localSecretValue("SUPABASE_ANON_KEY") })}\""
+            "\"${escapeBuildConfigString(if (usesPublishableSupabaseKey()) "" else legacyAppKey())}\""
         )
 
+
+        // Resolve both values through the same provider (local file, Gradle property, env).
+        // Do not let the secrets plugin generate competing legacy BuildConfig fields.
+        buildConfigField("String", "SUPABASE_URL", "\"${escapeBuildConfigString(resolvedSupabaseUrl())}\"")
+        buildConfigField("String", "SUPABASE_API_KEY", "\"${escapeBuildConfigString(resolvedSupabaseKey())}\"")
+        buildConfigField("Boolean", "USE_PERSONAL_SUPABASE", usesPublishableSupabaseKey().toString())
 
         // Keep release downloads ARM-universal by default. Developers can add x86
         // emulator support with -PincludeX86Abis=true without changing this file.
@@ -611,6 +619,10 @@ secrets {
     // Ignore missing keys to allow builds without secrets file
     ignoreList.add("sdk.*")
     ignoreList.add("APP_ANON_KEY")
+    ignoreList.add("NETLIFY_BACKEND_URL")
+    ignoreList.add("SUPABASE_URL")
+    ignoreList.add("SUPABASE_ANON_KEY")
+    ignoreList.add("SUPABASE_PUBLISHABLE_KEY")
     ignoreList.add("SIMKL_CLIENT_SECRET")
     ignoreList.add("SENTRY_DSN")
     ignoreList.add("TELEGRAM_API_ID")
@@ -635,6 +647,55 @@ fun localSecretValue(name: String): String {
     return ""
 }
 
+// Only public client keys may be included in an APK. JWT decoding here merely
+// checks the declared role; the Supabase gateway performs actual verification.
+fun isLegacyAnonKey(value: String): Boolean = runCatching {
+    val parts = value.split('.')
+    if (parts.size != 3 || parts.any { it.isBlank() }) return@runCatching false
+    val payload = String(Base64.getUrlDecoder().decode(parts[1]), Charsets.UTF_8)
+    (JsonSlurper().parseText(payload) as? Map<*, *>)?.get("role") == "anon"
+}.getOrDefault(false)
+
+fun isPublishableKey(value: String): Boolean =
+    value.matches(Regex("sb_publishable_[A-Za-z0-9_-]{16,}"))
+
+fun resolvedSupabaseKey(): String {
+    val modern = localSecretValue("SUPABASE_PUBLISHABLE_KEY")
+    val legacy = localSecretValue("SUPABASE_ANON_KEY")
+    if (modern.isNotBlank()) {
+        require(isPublishableKey(modern)) { "SUPABASE_PUBLISHABLE_KEY must be a public sb_publishable_ key." }
+        return modern
+    }
+    if (isPublishableKey(legacy)) return legacy // allow existing local configuration files
+    require(legacy.isBlank() || legacy.startsWith("your-") || isLegacyAnonKey(legacy)) {
+        "SUPABASE_ANON_KEY must be an anon JWT or a publishable key, never a service_role or secret key."
+    }
+    return legacy
+}
+
+fun usesPublishableSupabaseKey(): Boolean = isPublishableKey(resolvedSupabaseKey())
+
+fun resolvedSupabaseUrl(): String {
+    val url = localSecretValue("SUPABASE_URL").trimEnd('/')
+    if (usesPublishableSupabaseKey()) {
+        val uri = runCatching { URI(url) }.getOrNull()
+        require(uri?.scheme == "https" && !uri.host.isNullOrBlank() &&
+            uri.userInfo == null && uri.query == null && uri.fragment == null &&
+            uri.path.orEmpty().isEmpty()) {
+            "A publishable key requires a valid HTTPS SUPABASE_URL (project origin only)."
+        }
+    }
+    return url
+}
+
+fun legacyAppKey(): String {
+    val key = localSecretValue("APP_ANON_KEY").ifBlank { resolvedSupabaseKey() }
+    require(key.isBlank() || key.startsWith("your-") || isLegacyAnonKey(key)) {
+        "APP_ANON_KEY must be a public legacy anon JWT, not a privileged key."
+    }
+    return key
+}
+
 fun escapeBuildConfigString(value: String): String =
     value
         .replace("\\", "\\\\")
@@ -642,8 +703,8 @@ fun escapeBuildConfigString(value: String): String =
 
 val validateReleaseCloudSecrets = tasks.register("validateReleaseCloudSecrets") {
     doLast {
-        val appAnonKey = localSecretValue("APP_ANON_KEY").ifBlank { localSecretValue("SUPABASE_ANON_KEY") }
-        val supabaseUrl = localSecretValue("SUPABASE_URL")
+        val supabaseKey = resolvedSupabaseKey()
+        val supabaseUrl = resolvedSupabaseUrl()
         val traktClientId = localSecretValue("TRAKT_CLIENT_ID")
         val traktClientSecret = localSecretValue("TRAKT_CLIENT_SECRET")
         val telegramApiId = localSecretValue("TELEGRAM_API_ID").toIntOrNull() ?: 0
@@ -663,11 +724,9 @@ val validateReleaseCloudSecrets = tasks.register("validateReleaseCloudSecrets") 
                 "hostPresent=${supabaseHost.isNotBlank()}, hostHasDot=${supabaseHost.contains('.')}, redacted=${'*' in supabaseUrl})."
         }
         require(
-            appAnonKey.length > 40 &&
-                !appAnonKey.equals("your-supabase-anon-key", ignoreCase = true) &&
-                !appAnonKey.startsWith("your-", ignoreCase = true)
+            isPublishableKey(supabaseKey) || (isLegacyAnonKey(supabaseKey) && isLegacyAnonKey(legacyAppKey()))
         ) {
-            "Release builds require a real APP_ANON_KEY in secrets.properties, Gradle properties, or the environment."
+            "Release builds require a valid SUPABASE_PUBLISHABLE_KEY (preferred) or legacy anon JWT."
         }
         require(
             traktClientId.length > 20 &&

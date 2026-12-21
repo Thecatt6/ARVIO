@@ -16,6 +16,7 @@ import com.arflix.tv.R
 import com.arflix.tv.util.AppLogger
 import com.arflix.tv.util.Constants
 import com.arflix.tv.util.AuthEmailValidator
+import com.arflix.tv.network.publishableSupabaseHeaders
 import com.arflix.tv.util.authDataStore
 import com.arflix.tv.util.profilesDataStore
 import com.arflix.tv.util.settingsDataStore
@@ -407,11 +408,18 @@ class AuthRepository @Inject constructor(
     private val sessionManager = DataStoreSessionManager(context.authDataStore)
 
     // Supabase client (lazy to avoid startup overhead when unauthenticated)
+    @OptIn(io.github.jan.supabase.annotations.SupabaseInternal::class)
     private val supabase: SupabaseClient by lazy {
         createSupabaseClient(
             supabaseUrl = Constants.SUPABASE_URL,
-            supabaseKey = Constants.SUPABASE_ANON_KEY
+            supabaseKey = Constants.SUPABASE_API_KEY
         ) {
+            if (Constants.USE_PERSONAL_SUPABASE) {
+                httpConfig {
+                    followRedirects = false
+                    install(publishableSupabaseHeaders(Constants.SUPABASE_API_KEY))
+                }
+            }
             install(Auth) {
                 sessionManager = this@AuthRepository.sessionManager
                 codeVerifierCache = MemoryCodeVerifierCache()
@@ -629,6 +637,21 @@ class AuthRepository @Inject constructor(
         return try {
             AppLogger.breadcrumb("Auth", "email_sign_up_start")
             _authState.value = AuthState.Loading
+
+            if (!Constants.USE_NETLIFY_CLOUD_SYNC) {
+                // Supabase returns a user but no session when email confirmation is required.
+                // Keep the existing UI on the sign-in form until the user verifies their email.
+                supabase.auth.signUpWith(Email) {
+                    this.email = normalizedEmail
+                    this.password = password
+                }
+                val session = supabase.auth.currentSessionOrNull()
+                if (session == null) {
+                    _authState.value = AuthState.NotAuthenticated
+                    return Result.failure(Exception(context.getString(R.string.auth_verify_email)))
+                }
+                return signInWithSessionTokens(session.accessToken, session.refreshToken)
+            }
 
             val tokens = createCloudAccountSession(normalizedEmail, password)
             signInWithSessionTokens(tokens.accessToken, tokens.refreshToken).also {
@@ -1807,7 +1830,7 @@ class AuthRepository @Inject constructor(
                     .toRequestBody(jsonMediaType)
                 val request = Request.Builder()
                     .url("${Constants.SUPABASE_URL}/rest/v1/rpc/save_account_sync_payload")
-                    .header("apikey", Constants.SUPABASE_ANON_KEY)
+                    .header("apikey", Constants.SUPABASE_API_KEY)
                     .header("Authorization", "Bearer ${session.accessToken}")
                     .header("Cache-Control", "no-cache, no-store")
                     .post(body)
@@ -1972,7 +1995,7 @@ class AuthRepository @Inject constructor(
         return withContext(Dispatchers.IO) {
             val request = Request.Builder()
                 .url("${Constants.SUPABASE_URL}/rest/v1/rpc/$functionName")
-                .header("apikey", Constants.SUPABASE_ANON_KEY)
+                .header("apikey", Constants.SUPABASE_API_KEY)
                 .header("Authorization", "Bearer ${session.accessToken}")
                 .header("Cache-Control", "no-cache, no-store")
                 .post(body.toRequestBody(jsonMediaType))

@@ -195,7 +195,7 @@ class RealtimeSyncManager @Inject constructor(
         val supabaseUrl = Constants.SUPABASE_URL
             .replace("https://", "wss://")
             .replace("http://", "ws://")
-        val wsUrl = "$supabaseUrl/realtime/v1/websocket?apikey=${Constants.SUPABASE_ANON_KEY}&vsn=1.0.0"
+        val wsUrl = "$supabaseUrl/realtime/v1/websocket?apikey=${Constants.SUPABASE_API_KEY}&vsn=1.0.0"
 
         val request = Request.Builder().url(wsUrl).build()
         currentAccessToken = accessToken

@@ -171,7 +171,7 @@ class ProfileAvatarImageManager @Inject constructor(
                 val path = "$userId/$profileId/$version.jpg"
                 val request = Request.Builder()
                     .url("${Constants.SUPABASE_URL.trimEnd('/')}/storage/v1/object/$BUCKET/$path")
-                    .header("apikey", Constants.SUPABASE_ANON_KEY)
+                    .header("apikey", Constants.SUPABASE_API_KEY)
                     .header("Authorization", "Bearer $token")
                     .header("Content-Type", "image/jpeg")
                     .header("cache-control", "31536000")
@@ -201,7 +201,7 @@ class ProfileAvatarImageManager @Inject constructor(
                 if (token.isBlank()) error(context.getString(R.string.error_not_logged_in))
                 val request = Request.Builder()
                     .url("${Constants.SUPABASE_URL.trimEnd('/')}/storage/v1/object/$BUCKET/$storagePath")
-                    .header("apikey", Constants.SUPABASE_ANON_KEY)
+                    .header("apikey", Constants.SUPABASE_API_KEY)
                     .header("Authorization", "Bearer $token")
                     .get()
                     .build()

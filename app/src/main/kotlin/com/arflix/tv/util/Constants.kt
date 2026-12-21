@@ -11,12 +11,15 @@ import com.arflix.tv.BuildConfig
 object Constants {
     // Supabase - keys from BuildConfig (secrets.properties).
     val SUPABASE_URL: String get() = BuildConfig.SUPABASE_URL
-    val SUPABASE_ANON_KEY: String get() = BuildConfig.SUPABASE_ANON_KEY
+    val SUPABASE_API_KEY: String get() = BuildConfig.SUPABASE_API_KEY
+    val USE_PERSONAL_SUPABASE: Boolean get() = BuildConfig.USE_PERSONAL_SUPABASE
+    // Legacy name kept for older integrations and baseline profiles.
+    val SUPABASE_ANON_KEY: String get() = SUPABASE_API_KEY
     val APP_ANON_KEY: String get() = BuildConfig.APP_ANON_KEY
     val NETLIFY_BACKEND_URL: String
-        get() = BuildConfig.NETLIFY_BACKEND_URL.trim().trimEnd('/')
+        get() = if (USE_PERSONAL_SUPABASE) "" else BuildConfig.NETLIFY_BACKEND_URL.trim().trimEnd('/')
     val USE_NETLIFY_CLOUD_SYNC: Boolean
-        get() = BuildConfig.ENABLE_NETLIFY_CLOUD_SYNC && (NETLIFY_BACKEND_URL.startsWith("https://") || NETLIFY_BACKEND_URL.startsWith("http://"))
+        get() = !USE_PERSONAL_SUPABASE && BuildConfig.ENABLE_NETLIFY_CLOUD_SYNC && (NETLIFY_BACKEND_URL.startsWith("https://") || NETLIFY_BACKEND_URL.startsWith("http://"))
 
     // Edge Function proxy URLs used by backend/proxy-capable flows.
     val TMDB_PROXY_URL: String get() = "$NETLIFY_BACKEND_URL/tmdb-proxy"

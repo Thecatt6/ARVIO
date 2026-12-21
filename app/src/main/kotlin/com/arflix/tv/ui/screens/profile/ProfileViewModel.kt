@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.arflix.tv.R
+import com.arflix.tv.util.Constants
 import com.arflix.tv.data.model.KidsAgeLevel
 import com.arflix.tv.data.model.Profile
 import com.arflix.tv.data.model.ProfileColors
@@ -685,6 +686,11 @@ class ProfileViewModel @Inject constructor(
 
     fun startCloudAuth() {
         if (_uiState.value.isCloudConnected || _uiState.value.isCloudAuthWorking || cloudAuthJob?.isActive == true) return
+        if (!Constants.USE_NETLIFY_CLOUD_SYNC) {
+            clearCloudAuthSession()
+            openCloudEmailPasswordDialog()
+            return
+        }
         _uiState.update { it.copy(isCloudAuthWorking = true, showToast = false) }
         cloudAuthJob = viewModelScope.launch {
             val result = ensureCloudAuthSession(startPolling = true)
