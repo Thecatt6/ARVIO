@@ -255,25 +255,34 @@ class PluginDataStore @Inject constructor(
         return allSettings[scraperId] as? Map<String, Any> ?: emptyMap()
     }
 
+    /** Atomic merge prevents settings for another addon from being lost during concurrent edits. */
     suspend fun setScraperSettings(scraperId: String, settings: Map<String, Any>) {
-        val prefs = store().data.first()
-        val allSettings = prefs[scraperSettingsKey]?.let { json ->
-            try {
-                @Suppress("UNCHECKED_CAST")
-                moshi.adapter<Map<String, Map<String, Any>>>(settingsMapType).fromJson(json)?.toMutableMap()
-                    ?: mutableMapOf()
+        store().edit { prefs ->
+            val installed = prefs[scrapersKey]?.let {
+                moshi.adapter<List<ScraperInfo>>(scraperListType).fromJson(it)
+            }.orEmpty()
+            require(installed.any { it.id == scraperId }) { "Plugin no longer installed" }
+            val adapter = moshi.adapter<Map<String, Map<String, Any>>>(settingsMapType)
+            val all = prefs[scraperSettingsKey]?.let { adapter.fromJson(it) }?.toMutableMap() ?: mutableMapOf()
+            all[scraperId] = all[scraperId].orEmpty() + settings
+            prefs[scraperSettingsKey] = adapter.toJson(all)
+        }
+    }
+
+    suspend fun removeScraperSettings(ids: Set<String>) {
+        store().edit { prefs ->
+            val adapter = moshi.adapter<Map<String, Map<String, Any>>>(settingsMapType)
+            val all = try {
+                prefs[scraperSettingsKey]?.let { adapter.fromJson(it) }.orEmpty()
             } catch (e: Exception) {
                 if (e is kotlinx.coroutines.CancellationException) throw e
-
-                mutableMapOf()
+                return@edit // Do not block repository removal or overwrite unreadable settings.
             }
-        } ?: mutableMapOf()
-
-        allSettings[scraperId] = settings
-
-        val json = moshi.adapter<Map<String, Map<String, Any>>>(settingsMapType).toJson(allSettings)
-        store().edit { p ->
-            p[scraperSettingsKey] = json
+            prefs[scraperSettingsKey] = adapter.toJson(all.filterKeys { it !in ids })
         }
+    }
+
+    suspend fun clearScraperSettings() {
+        store().edit { it.remove(scraperSettingsKey) }
     }
 }

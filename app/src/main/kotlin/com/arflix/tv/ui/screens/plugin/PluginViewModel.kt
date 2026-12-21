@@ -6,6 +6,12 @@ import android.content.Context
 import android.net.Uri
 import android.provider.OpenableColumns
 import com.arflix.tv.core.plugin.LocalPluginPackage
+import com.arflix.tv.core.plugin.PluginSettingsSchema
+import com.arflix.tv.core.plugin.PluginSettingField
+import com.arflix.tv.data.local.PluginDataStore
+import com.arflix.tv.domain.model.RepositoryType
+import com.arflix.tv.domain.model.ScraperInfo
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import androidx.lifecycle.ViewModel
@@ -29,6 +35,7 @@ import javax.inject.Inject
 @HiltViewModel
 class PluginViewModel @Inject constructor(
     private val pluginManager: PluginManager,
+    private val pluginDataStore: PluginDataStore,
     @ApplicationContext private val context: Context
 ) : ViewModel() {
 
@@ -111,6 +118,91 @@ class PluginViewModel @Inject constructor(
     }
 
     val supportsLocalImport: Boolean get() = pluginManager.supportsLocalImport
+
+    private val _settings = MutableStateFlow<AddonSettingsEditor?>(null)
+    internal val settings: StateFlow<AddonSettingsEditor?> = _settings.asStateFlow()
+    private var settingsGeneration = 0
+
+    internal fun openSettings(scraper: ScraperInfo) {
+        if (!supportsLocalImport || scraper.type != RepositoryType.JS_PLUGIN) return
+        val generation = ++settingsGeneration
+        _settings.value = AddonSettingsEditor(scraper.id, scraper.name, loading = true)
+        viewModelScope.launch {
+            try {
+                val (fields, saved) = withContext(Dispatchers.IO) {
+                    val code = pluginDataStore.getScraperCode(scraper.id) ?: error("Missing plugin code")
+                    PluginSettingsSchema.read(code) to pluginDataStore.getScraperSettings(scraper.id)
+                }
+                if (generation == settingsGeneration) {
+                    _settings.value = AddonSettingsEditor(scraper.id, scraper.name, fields,
+                        fields.associate { it.key to it.draft(saved[it.key]) })
+                }
+            } catch (e: Exception) {
+                if (e is kotlinx.coroutines.CancellationException) throw e
+                if (generation == settingsGeneration) _settings.value = AddonSettingsEditor(
+                    scraper.id, scraper.name, error = PluginMessage(R.string.plugin_settings_load_error))
+            }
+        }
+    }
+
+    internal fun dismissSettings() {
+        if (_settings.value?.saving == true) return
+        settingsGeneration++
+        _settings.value = null
+    }
+
+    internal fun updateSetting(field: PluginSettingField, value: String) {
+        _settings.update { editor ->
+            if (editor == null || editor.saving || field !in editor.fields) editor
+            else editor.copy(drafts = editor.drafts + (field.key to value), error = null, fieldError = null)
+        }
+    }
+
+    internal fun resetSettingsDraft() {
+        _settings.update { editor ->
+            if (editor == null || editor.saving) editor
+            else editor.copy(drafts = editor.fields.associate { it.key to it.defaultValue },
+                error = null, fieldError = null)
+        }
+    }
+
+    internal fun saveAddonSettings() {
+        val editor = _settings.value ?: return
+        if (editor.loading || editor.saving || editor.fields.isEmpty()) return
+        val invalid = editor.fields.firstOrNull {
+            runCatching { it.value(editor.drafts[it.key] ?: it.defaultValue) }.isFailure
+        }
+        if (invalid != null) {
+            _settings.value = editor.copy(fieldError = invalid.key,
+                error = PluginMessage(R.string.plugin_settings_invalid, listOf(invalid.label)))
+            return
+        }
+        val generation = settingsGeneration
+        _settings.value = editor.copy(saving = true, error = null, fieldError = null)
+        viewModelScope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    val installed = pluginDataStore.scrapers.first().any {
+                        it.id == editor.scraperId && it.type == RepositoryType.JS_PLUGIN
+                    }
+                    require(installed)
+                    val current = PluginSettingsSchema.read(pluginDataStore.getScraperCode(editor.scraperId)
+                        ?: error("Missing plugin code"))
+                    require(current == editor.fields) { "Settings schema changed" }
+                    pluginDataStore.setScraperSettings(editor.scraperId,
+                        PluginSettingsSchema.validated(current, editor.drafts))
+                }
+                if (generation == settingsGeneration) {
+                    _settings.value = null
+                    _uiState.update { it.copy(successMessage = PluginMessage(R.string.plugin_settings_saved)) }
+                }
+            } catch (e: Exception) {
+                if (e is kotlinx.coroutines.CancellationException) throw e
+                if (generation == settingsGeneration) _settings.value =
+                    editor.copy(saving = false, error = PluginMessage(R.string.plugin_settings_save_error))
+            }
+        }
+    }
 
     fun localFilePickerUnavailable() {
         _uiState.update { it.copy(errorMessage = PluginMessage(R.string.plugin_local_picker_unavailable)) }

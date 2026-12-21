@@ -25,6 +25,7 @@ async function provider(input, fetcher, options = {}) {
         ARVIO_FETCH_REDIRECT_ERROR: options.redirectSupport ?? true,
         ARVIO_FETCH_PUBLIC_ONLY: options.redirectSupport ?? true,
         TMDB_API_KEY: options.key,
+        SCRAPER_SETTINGS: options.settings,
         fetch: async (url, opts) => {
             requests.push(url);
             assert.equal(opts.redirect, "error");
@@ -135,4 +136,31 @@ test("open film demo only returns the corresponding TMDB movie", async () => {
     assert.equal((await get("10378", "movie")).length, 1);
     assert.equal((await get("603", "movie")).length, 0);
     assert.equal((await get("10378", "tv")).length, 0);
+});
+test("generated schema defaults work through the actual app settings contract", async () => {
+    const source = await buildProvider(config);
+    const fields = JSON.parse(source.split("\n")[0].replace("// @arvio-settings ", ""));
+    const settings = Object.fromEntries(fields.map(f => [f.key, f.default]));
+    const p = await provider(config, url => response(url, url.includes("registry") ?
+        {baseUrl:"https://a.example"} : {streams:[stream]}), {settings});
+    assert.equal((await p.get("42","movie")).length, 1);
+});
+test("in-app changes are applied without rebuilding script", async () => {
+    const source = await buildProvider(config);
+    const fields = JSON.parse(source.split("\n")[0].replace("// @arvio-settings ", ""));
+    const settings = Object.fromEntries(fields.map(f => [f.key, f.default]));
+    Object.assign(settings, {sourceType:"static", sourceUrl:"https://b.example/api", idFormat:"tmdb"});
+    const p = await provider(config, url => response(url, {streams:[stream]}), {settings});
+    assert.equal((await p.get("42","movie")).length, 1);
+    assert.deepEqual(p.requests, ["https://b.example/api/stream/movie/tmdb%3A42.json"]);
+    settings.sourceUrl = "https://not-approved.example/api";
+    const bad = await provider(config, () => { throw Error("unexpected network"); }, {settings});
+    assert.deepEqual(await bad.get("42","movie"), []);
+    assert.deepEqual(bad.requests, []);
+});
+test("advanced JSON settings can change direct media safely", async () => {
+    const input = {providers:[], media:[{key:"movie:42",name:"Demo", url:stream.url,mediaOrigins:["https://media.example"]}]};
+    const updated = {...input, media:[{...input.media[0],url:"https://media.example/new.mp4"}]};
+    const p = await provider(input, () => {throw Error("unexpected");}, {settings:{configuration: JSON.stringify(updated)}});
+    assert.equal((await p.get("42","movie"))[0].url, "https://media.example/new.mp4");
 });

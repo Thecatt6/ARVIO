@@ -16,6 +16,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Extension
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -60,6 +61,7 @@ import com.arflix.tv.ui.screens.settings.settingsFocusSlot
 import com.arflix.tv.util.LocalDeviceType
 
 import com.arflix.tv.domain.model.PluginRepository
+import com.arflix.tv.domain.model.RepositoryType
 
 @Composable
 private fun PluginMessage.localizedText(): String =
@@ -79,6 +81,7 @@ fun PluginScreen(
     onNavigateToSection: (() -> Unit)? = null
 ) {
     val uiState by viewModel.uiState.collectAsState()
+    val addonSettings by viewModel.settings.collectAsState()
     var showAddDialog by remember { mutableStateOf(false) }
     val localPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) viewModel.importLocalPlugin(uri)
@@ -91,6 +94,8 @@ fun PluginScreen(
 
     val repositories = uiState.repositories
     val scrapers = uiState.scrapers
+    val settingsScrapers = if (viewModel.supportsLocalImport)
+        scrapers.filter { it.type == RepositoryType.JS_PLUGIN } else emptyList()
 
     // Dynamic index mapping
     // Slot 0: Add button
@@ -98,7 +103,8 @@ fun PluginScreen(
     // Slot repos.size + 1 to repos.size + scrapers.size (or + 1 if empty text)
     // Slot repos.size + scrapers.size + 1: Reset button
     val scrapersCount = if (scrapers.isEmpty()) 1 else scrapers.size
-    val totalItems = 1 + repositories.size + scrapersCount + 1
+    val settingsStartIdx = 1 + repositories.size + scrapersCount
+    val totalItems = settingsStartIdx + settingsScrapers.size + 1
 
     LaunchedEffect(totalItems) {
         onMaxIndexChanged((totalItems - 1).coerceAtLeast(0))
@@ -107,13 +113,13 @@ fun PluginScreen(
         }
     }
 
-    val modalOpen = showAddDialog || showResetDialog || (repoToDelete != null)
+    val modalOpen = showAddDialog || showResetDialog || (repoToDelete != null) || addonSettings != null
     LaunchedEffect(modalOpen) {
         onModalStateChanged(modalOpen)
     }
 
-    LaunchedEffect(enterTrigger, repositories, scrapersCount, totalItems) {
-        if (enterTrigger >= 0) {
+    LaunchedEffect(enterTrigger, repositories, scrapers, settingsScrapers, totalItems, modalOpen) {
+        if (enterTrigger >= 0 && !modalOpen) {
             when (enterTrigger) {
                 0 -> { showAddDialog = true }
                 in 1..repositories.size -> {
@@ -127,14 +133,18 @@ fun PluginScreen(
                         viewModel.onEvent(PluginUiEvent.ToggleScraper(scraper.id, !scraper.enabled))
                     }
                 }
+                in settingsStartIdx until settingsStartIdx + settingsScrapers.size -> {
+                    viewModel.openSettings(settingsScrapers[enterTrigger - settingsStartIdx])
+                }
                 totalItems - 1 -> { showResetDialog = true }
             }
-            onEnterTriggerHandled()
         }
+        if (enterTrigger >= 0) onEnterTriggerHandled()
     }
 
     BackHandler(enabled = modalOpen) {
-        if (showAddDialog) showAddDialog = false
+        if (addonSettings != null) viewModel.dismissSettings()
+        else if (showAddDialog) showAddDialog = false
         else if (showResetDialog) showResetDialog = false
         else if (repoToDelete != null) repoToDelete = null
     }
@@ -152,6 +162,10 @@ fun PluginScreen(
         ) {
             uiState.errorMessage?.let { msg ->
                 Text(msg.localizedText(), color = Color.Red, style = ArflixTypography.body)
+            }
+
+            uiState.successMessage?.let { msg ->
+                Text(msg.localizedText(), color = TextPrimary, style = ArflixTypography.body)
             }
 
             MobileSettingsCategory(title = stringResource(R.string.plugin_screen_add_repo)) {
@@ -207,6 +221,21 @@ fun PluginScreen(
                 }
             }
 
+            if (settingsScrapers.isNotEmpty()) {
+                MobileSettingsCategory(title = stringResource(R.string.plugin_settings_title)) {
+                    settingsScrapers.forEachIndexed { index, scraper ->
+                        MobileSettingsRow(
+                            icon = Icons.Default.Settings,
+                            title = scraper.name,
+                            value = stringResource(R.string.plugin_settings_configure),
+                            isFocused = false,
+                            showDivider = index < settingsScrapers.lastIndex,
+                            onClick = { viewModel.openSettings(scraper) }
+                        )
+                    }
+                }
+            }
+
             MobileSettingsCategory(title = "") {
                 MobileSettingsRow(
                     icon = Icons.Default.Delete,
@@ -243,6 +272,11 @@ fun PluginScreen(
         ) {
             uiState.errorMessage?.let { msg ->
                 Text(msg.localizedText(), color = Color.Red, style = ArflixTypography.body)
+                Spacer(modifier = Modifier.height(16.dp))
+            }
+
+            uiState.successMessage?.let { msg ->
+                Text(msg.localizedText(), color = TextPrimary, style = ArflixTypography.body)
                 Spacer(modifier = Modifier.height(16.dp))
             }
 
@@ -338,6 +372,24 @@ fun PluginScreen(
                 }
             }
 
+            if (settingsScrapers.isNotEmpty()) {
+                Spacer(modifier = Modifier.height(24.dp))
+                Text(
+                    text = stringResource(R.string.plugin_settings_title),
+                    style = ArflixTypography.caption.copy(fontSize = 12.sp, letterSpacing = 1.sp),
+                    color = TextSecondary,
+                    modifier = Modifier.padding(bottom = 10.dp)
+                )
+                settingsScrapers.forEachIndexed { idx, scraper ->
+                    FocusableSettingsRow(
+                        index = settingsStartIdx + idx, focusedIndex = focusedIndex,
+                        icon = Icons.Default.Settings, title = scraper.name,
+                        subtitle = "", value = stringResource(R.string.plugin_settings_configure),
+                        onClick = { viewModel.openSettings(scraper) }
+                    )
+                    Spacer(modifier = Modifier.height(12.dp))
+                }
+            }
             Spacer(modifier = Modifier.height(24.dp))
             val resetIndex = totalItems - 1
             val isResetRowFocused = (focusedIndex == resetIndex)
@@ -374,6 +426,14 @@ fun PluginScreen(
                 )
             }
         }
+    }
+
+    addonSettings?.let { editor ->
+        AddonSettingsDialog(editor,
+            onChange = viewModel::updateSetting,
+            onReset = viewModel::resetSettingsDraft,
+            onSave = viewModel::saveAddonSettings,
+            onDismiss = viewModel::dismissSettings)
     }
 
     if (showAddDialog) {

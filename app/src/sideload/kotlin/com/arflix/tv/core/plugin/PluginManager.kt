@@ -528,6 +528,7 @@ class PluginManager @Inject constructor(
         // Remove scrapers from list
         val updatedScrapers = scraperList.filter { it.repositoryId != repoId }
         dataStore.saveScrapers(updatedScrapers)
+        dataStore.removeScraperSettings(scraperList.filter { it.repositoryId == repoId }.map { it.id }.toSet())
 
         // Remove repository
         dataStore.removeRepository(repoId)
@@ -878,7 +879,9 @@ class PluginManager @Inject constructor(
                 // ignore
             }
 
-            val settings = dataStore.getScraperSettings(scraper.id)
+            val savedSettings = dataStore.getScraperSettings(scraper.id)
+            val fields = runCatching { PluginSettingsSchema.read(code) }.getOrDefault(emptyList())
+            val settings = PluginSettingsSchema.effective(fields, savedSettings)
 
             Log.d(TAG, "Executing scraper: ${scraper.name}")
             val results = withTimeoutOrNull(SCRAPER_TIMEOUT_MS) {
@@ -1189,6 +1192,7 @@ class PluginManager @Inject constructor(
     suspend fun clearAllPlugins() {
         dataStore.saveRepositories(emptyList())
         dataStore.saveScrapers(emptyList())
+        dataStore.clearScraperSettings()
         dataStore.clearAllScraperCode()
         try {
             externalExtensionLoader.clearAllExtensions()

@@ -1,0 +1,14 @@
+<resources>
+    <string name="plugin_settings_title">Impostazioni addon</string>
+    <string name="plugin_settings_configure">Configura</string>
+    <string name="plugin_settings_local_note">Le impostazioni restano su questo dispositivo. Configura solo addon fidati.</string>
+    <string name="plugin_settings_loading">Caricamento impostazioni…</string>
+    <string name="plugin_settings_not_declared">Questo addon non dichiara impostazioni configurabili.</string>
+    <string name="plugin_settings_load_error">Impossibile leggere le impostazioni dell’addon.</string>
+    <string name="plugin_settings_save_error">Impossibile salvare le impostazioni. Riapri l’addon e riprova.</string>
+    <string name="plugin_settings_invalid">Valore non valido: %1$s</string>
+    <string name="plugin_settings_reset">Ripristina predefiniti</string>
+    <string name="plugin_settings_save">Salva</string>
+    <string name="plugin_settings_saving">Salvataggio…</string>
+    <string name="plugin_settings_saved">Impostazioni addon salvate.</string>
+</resources>

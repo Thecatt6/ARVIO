@@ -1,0 +1,14 @@
+<resources>
+    <string name="plugin_settings_title">Addon settings</string>
+    <string name="plugin_settings_configure">Configure</string>
+    <string name="plugin_settings_local_note">Settings stay on this device. Configure trusted addons only.</string>
+    <string name="plugin_settings_loading">Loading settings…</string>
+    <string name="plugin_settings_not_declared">This addon does not declare configurable settings.</string>
+    <string name="plugin_settings_load_error">Unable to read addon settings.</string>
+    <string name="plugin_settings_save_error">Unable to save settings. Reopen this addon and try again.</string>
+    <string name="plugin_settings_invalid">Invalid value: %1$s</string>
+    <string name="plugin_settings_reset">Restore defaults</string>
+    <string name="plugin_settings_save">Save</string>
+    <string name="plugin_settings_saving">Saving…</string>
+    <string name="plugin_settings_saved">Addon settings saved.</string>
+</resources>

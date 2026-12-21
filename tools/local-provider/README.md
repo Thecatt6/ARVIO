@@ -63,3 +63,20 @@ filename for an updated configuration and remove the previous import.
 `node --test provider.test.mjs` runs offline against mocked host bridges.
 The tests validate the generated JavaScript contract; Android QuickJS and
 actual playback still require device verification.
+
+## In-app configuration
+
+On updated ARVIO-Local, import `provider-configurable.js` directly to set
+up a single authorized stream provider without using Node.js. The example
+contains placeholder domains only. Open Settings → Plugins → Addon settings
+→ the imported provider → Configure. Enter your authorized endpoint or
+registry and explicit comma-separated origin allowlists, then save and
+enable the provider. The script revalidates the configuration on every run
+and returns no streams if it is invalid. No address discovery outside these
+origins is performed.
+
+Generated single-provider scripts also expose these fields. Multi-provider or
+direct-media configurations expose an advanced JSON field. Older generated
+scripts need to be regenerated/imported once to include the new settings
+declaration. Subsequent changes only need the in-app form; Restore defaults
+resets the draft to the original packaged configuration and takes effect on Save.

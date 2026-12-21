@@ -2,7 +2,8 @@
 // Only explicit, authorized HTTPS origins are supported.
 (function () {
     "use strict";
-    const config = /*__CONFIG__*/ null;
+    const defaultConfig = /*__CONFIG__*/ null;
+    const config = readConfig(defaultConfig);
     const MAX_DOCUMENT = 256 * 1024;
     const MAX_STREAMS = 100;
 
@@ -22,6 +23,87 @@
         if (!origins.includes(url.origin)) throw Error("Origin not authorized");
         return url;
     }
+    function readConfig(defaults) {
+        try {
+            const saved = globalThis.SCRAPER_SETTINGS || {};
+            let input = defaults;
+            if (typeof saved.configuration === "string") {
+                input = JSON.parse(saved.configuration);
+            } else if (defaults.providers.length === 1 && !defaults.media.length && typeof saved.sourceType === "string") {
+                const base = defaults.providers[0];
+                const csv = value => String(value).split(",").map(s => s.trim()).filter(Boolean);
+                const provider = {
+                    name: saved.providerName ?? base.name,
+                    idFormat: saved.idFormat ?? base.idFormat,
+                    endpointOrigins: csv(saved.endpointOrigins ?? base.endpointOrigins.join(",")),
+                    mediaOrigins: csv(saved.mediaOrigins ?? base.mediaOrigins.join(","))
+                };
+                if (saved.sourceType === "static") {
+                    provider.baseUrl = saved.sourceUrl;
+                } else if (saved.sourceType === "registry") {
+                    Object.assign(provider, {
+                        registryUrl: saved.sourceUrl,
+                        registryOrigins: csv(saved.registryOrigins ?? ""),
+                        registryFormat: saved.registryFormat ?? "json",
+                        registrySelector: saved.registrySelector ?? 'meta[name="provider-endpoint"]',
+                        registryAttribute: saved.registryAttribute ?? "content"
+                    });
+                } else throw Error("Invalid source type");
+                input = { providers: [provider], media: [], imdbMap: typeof saved.imdbMap === "string" ? JSON.parse(saved.imdbMap) : defaults.imdbMap };
+            }
+            if (!input || !Array.isArray(input.providers) || input.providers.length > 8 ||
+                !Array.isArray(input.media) || input.media.length > 100) throw Error("Invalid configuration");
+            const origins = values => {
+                if (!Array.isArray(values) || !values.length || values.length > 32) throw Error("Invalid origins");
+                return [...new Set(values.map(value => {
+                    const u = parseHttps(value, false);
+                    if (u.path !== "/") throw Error("Invalid origin");
+                    return u.origin;
+                }))];
+            };
+            const name = value => {
+                if (typeof value !== "string" || !value.trim() || value.length > 100) throw Error("Invalid name");
+                return value.trim();
+            };
+            const providers = input.providers.map(p => {
+                const out = { name: name(p.name), idFormat: p.idFormat ?? "imdb",
+                    endpointOrigins: origins(p.endpointOrigins), mediaOrigins: origins(p.mediaOrigins) };
+                if (!["imdb", "tmdb"].includes(out.idFormat) || Boolean(p.baseUrl) === Boolean(p.registryUrl)) throw Error("Invalid provider");
+                if (p.baseUrl) out.baseUrl = allowed(p.baseUrl, out.endpointOrigins).href;
+                else {
+                    out.registryOrigins = origins(p.registryOrigins);
+                    out.registryUrl = allowed(p.registryUrl, out.registryOrigins).href;
+                    out.registryFormat = p.registryFormat ?? "json";
+                    if (!["json", "html"].includes(out.registryFormat)) throw Error("Invalid registry");
+                    if (out.registryFormat === "html") {
+                        out.registrySelector = p.registrySelector ?? 'meta[name="provider-endpoint"]';
+                        out.registryAttribute = p.registryAttribute ?? "content";
+                        if (typeof out.registrySelector !== "string" || !out.registrySelector.trim() || out.registrySelector.length > 200 ||
+                            !["content", "href", "data-endpoint"].includes(out.registryAttribute)) throw Error("Invalid HTML settings");
+                    }
+                }
+                return out;
+            });
+            const media = input.media.map(item => {
+                if (!/^(movie:[1-9]\d{0,11}|tv:[1-9]\d{0,11}:\d{1,4}:[1-9]\d{0,3})$/.test(item.key)) throw Error("Invalid media key");
+                const mediaOrigins = origins(item.mediaOrigins);
+                return { key: item.key, name: name(item.name), title: typeof item.title === "string" ? item.title.slice(0, 200) : item.name,
+                    mediaOrigins, url: allowed(item.url, mediaOrigins, true).href };
+            });
+            const imdbMap = {};
+            const entries = Object.entries(input.imdbMap ?? {});
+            if (entries.length > 1000) throw Error("Too many mappings");
+            for (const [k,v] of entries) {
+                if (!/^(movie|tv):[1-9]\d{0,11}$/.test(k) || !/^tt\d{7,10}$/.test(v)) throw Error("Invalid mapping");
+                imdbMap[k] = v;
+            }
+            return { providers, media, imdbMap };
+        } catch (_) {
+            console.warn("Local provider settings invalid");
+            return null;
+        }
+    }
+
     async function document(url, accept) {
         // Older ARVIO builds silently follow redirects; fail closed on those.
         if (globalThis.ARVIO_FETCH_REDIRECT_ERROR !== true || globalThis.ARVIO_FETCH_PUBLIC_ONLY !== true) throw Error("Update ARVIO to use this provider");

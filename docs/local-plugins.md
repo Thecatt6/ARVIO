@@ -39,3 +39,27 @@ build does not expose local importing.
 
 See [tools/local-provider](../tools/local-provider/README.md) for a ready-to-import
 open-film demo and a generator for explicitly authorized HTTP stream APIs.
+
+## Declarative addon settings
+
+A JavaScript provider can declare its settings without executing code, on one
+line within the first 20 lines of the script (local .js, ZIP or HTTP JS provider):
+
+```js
+// @arvio-settings [{"key":"language","label":"Language","type":"choice","options":["it","en"],"default":"it"},{"key":"enabled","label":"Enable example","type":"boolean","default":true}]
+module.exports.getStreams = async function (id, type) {
+    const language = SCRAPER_SETTINGS.language;
+    // Return authorized streams using this setting.
+    return [];
+};
+```
+
+Open Settings → Plugins → Addon settings → Configure. Supported field types:
+`text`, `password`, `boolean`, `integer`, `choice` (options array), and
+`json` (a JSON object or array stored as a string, parse with JSON.parse).
+Optional fields: `description`, `required`, `default`. The app merges typed
+defaults with saved settings; older providers without a declaration continue
+to run, but cannot display their own custom form. Passwords are masked in the
+form, stored in the app's local preferences (not an encrypted credentials vault)
+and not synchronized to the cloud. Never embed a password as a default.
+No provider-defined Android UI or arbitrary JavaScript is evaluated for the form.

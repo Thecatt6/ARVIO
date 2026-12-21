@@ -74,8 +74,38 @@ export function normalizeConfig(input) {
 }
 export async function buildProvider(input) {
     const template = await readFile(new URL("./provider-template.js", import.meta.url), "utf8");
+    const config = normalizeConfig(input);
+    let fields;
+    if (config.providers.length === 1 && !config.media.length) {
+        const p = config.providers[0];
+        const text = (key, label, value, description) => ({ key, label, type: "text", default: value, description,
+            required: ["providerName", "sourceUrl", "endpointOrigins", "mediaOrigins"].includes(key) });
+        const choice = (key, label, value, options) => ({ key, label, type: "choice", default: value, options });
+        fields = [
+            text("providerName", "Provider name", p.name),
+            choice("sourceType", "Endpoint source", p.baseUrl ? "static" : "registry", ["static", "registry"]),
+            text("sourceUrl", "Endpoint or registry URL", p.baseUrl || p.registryUrl, "HTTPS URL"),
+            choice("idFormat", "Media IDs", p.idFormat, ["imdb", "tmdb"]),
+            choice("registryFormat", "Registry format", p.registryFormat ?? "json", ["json", "html"]),
+            text("registrySelector", "HTML selector", p.registrySelector ?? 'meta[name="provider-endpoint"]'),
+            choice("registryAttribute", "HTML attribute", p.registryAttribute ?? "content", ["content", "href", "data-endpoint"]),
+            text("registryOrigins", "Approved registry origins", (p.registryOrigins ?? []).join(", "), "Comma-separated HTTPS origins"),
+            text("endpointOrigins", "Approved API origins", p.endpointOrigins.join(", "), "Comma-separated HTTPS origins"),
+            text("mediaOrigins", "Approved media origins", p.mediaOrigins.join(", "), "Comma-separated HTTPS origins"),
+            { key: "imdbMap", label: "IMDb mapping (optional)", type: "json", default: JSON.stringify(config.imdbMap, null, 2) }
+        ];
+    } else {
+        fields = [
+            { key: "configuration", label: "Provider configuration", type: "json",
+              default: JSON.stringify(config, null, 2), description: "Providers, approved origins and direct media" }
+        ];
+    }
+    const header = "// @arvio-settings " + JSON.stringify(fields);
+    if (header.length > 65_000 || fields.some(f => f.default.length > (f.type === "json" ? 24_000 : 2_000))) {
+        throw Error("Configuration too large for in-app settings");
+    }
     // Function replacer prevents dollar sequences in configuration from being interpolated.
-    return template.replace("/*__CONFIG__*/ null", () => JSON.stringify(normalizeConfig(input)));
+    return header + "\n" + template.replace("/*__CONFIG__*/ null", () => JSON.stringify(config));
 }
 if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {
     const [input, output] = process.argv.slice(2);
