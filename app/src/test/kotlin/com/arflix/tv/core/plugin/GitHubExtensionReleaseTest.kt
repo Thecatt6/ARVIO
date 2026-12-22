@@ -53,6 +53,13 @@ class GitHubExtensionReleaseTest {
         assertEquals(entry, GitHubExtensionRelease.entryFor(repo.copy(githubReleaseVersion = 6), manifest()))
     }
 
+    @Test fun catalogRecognizesManualAndReleaseInstallsWithoutMatchingArbitraryPackages() {
+        assertTrue(GitHubExtensionRelease.matchesInstalled(entry, repo))
+        assertTrue(GitHubExtensionRelease.matchesInstalled(entry, repo.copy(url = "local-plugin:" + "0".repeat(64))))
+        assertTrue(GitHubExtensionRelease.matchesInstalled(entry, repo.copy(githubReleaseId = entry.id, name = "Renamed", localSourceFilename = null)))
+        assertFalse(GitHubExtensionRelease.matchesInstalled(entry, repo.copy(url = "https://example.org/repo", githubReleaseId = entry.id)))
+        assertFalse(GitHubExtensionRelease.matchesInstalled(entry, repo.copy(url = "local-plugin:" + "0".repeat(64), localSourceFilename = "Other.js")))
+    }
     @Test fun onlyHttpsGitHubCdnRedirectsAccepted() {
         assertTrue(GitHubExtensionRelease.allowedRedirect("https://release-assets.githubusercontent.com/file?signature=example".toHttpUrl()))
         for (url in listOf("http://release-assets.githubusercontent.com/file",

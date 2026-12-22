@@ -11,27 +11,24 @@ data class GitHubAssetDto(
 
 object AbiSelector {
     private val knownAbis = listOf("arm64-v8a", "armeabi-v7a", "x86_64", "x86")
+    private val abiPattern = Regex("(?<![A-Za-z0-9])(?:arm64-v8a|armeabi-v7a|x86_64|x86)(?![A-Za-z0-9])", RegexOption.IGNORE_CASE)
+    private val excludedFlavor = Regex("(?<![A-Za-z0-9])(?:debug|diagnostics|beta|play|unsigned)(?![A-Za-z0-9])", RegexOption.IGNORE_CASE)
+    private val universalPattern = Regex("(?<![A-Za-z0-9])(?:universal|all)(?![A-Za-z0-9])", RegexOption.IGNORE_CASE)
 
-    fun chooseBestApkAsset(assets: List<GitHubAssetDto>): GitHubAssetDto? {
-        val apkAssets = assets.filter { it.name.endsWith(".apk", ignoreCase = true) }
-        if (apkAssets.isEmpty()) return null
-        if (apkAssets.size == 1) return apkAssets.first()
+    fun chooseBestApkAsset(assets: List<GitHubAssetDto>): GitHubAssetDto? =
+        chooseBestApkAsset(assets, Build.SUPPORTED_ABIS?.toList().orEmpty())
 
-        val supported = Build.SUPPORTED_ABIS?.toList().orEmpty()
-        for (abi in supported) {
-            val candidate = apkAssets.firstOrNull { it.name.contains(abi, ignoreCase = true) }
-            if (candidate != null) return candidate
+    /** Never offer a known incompatible or non-release build, even if it is the only asset. */
+    internal fun chooseBestApkAsset(assets: List<GitHubAssetDto>, supportedAbis: List<String>): GitHubAssetDto? {
+        val candidates = assets.filter { it.name.endsWith(".apk", ignoreCase = true) && !excludedFlavor.containsMatchIn(it.name) }
+            .sortedBy { it.name.lowercase(java.util.Locale.ROOT) }
+        fun abis(asset: GitHubAssetDto) = abiPattern.findAll(asset.name)
+            .map { it.value.lowercase(java.util.Locale.ROOT) }.toSet()
+        for (abi in supportedAbis.filter { it in knownAbis }) {
+            candidates.firstOrNull { abi in abis(it) }?.let { return it }
         }
-
-        val universal = apkAssets.firstOrNull {
-            val name = it.name.lowercase()
-            name.contains("universal") || name.contains("all") || name.contains("release")
-        }
-        if (universal != null) return universal
-
-        val noAbiMention = apkAssets.firstOrNull { asset ->
-            knownAbis.none { abi -> asset.name.contains(abi, ignoreCase = true) }
-        }
-        return noAbiMention ?: apkAssets.first()
+        // "release" is not synonymous with universal: only an ABI-free filename can fall back.
+        val abiFree = candidates.filter { abis(it).isEmpty() }
+        return abiFree.firstOrNull { universalPattern.containsMatchIn(it.name) } ?: abiFree.firstOrNull()
     }
 }

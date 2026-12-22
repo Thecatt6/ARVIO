@@ -1,0 +1,18 @@
+<resources>
+    <string name="plugin_catalog_title">Sfoglia estensioni GitHub</string>
+    <string name="plugin_catalog_trust">Thecatt6/ARVIO-Local-Extensions · SHA-256 verificato, senza firma indipendente. Installa solo codice di cui ti fidi.</string>
+    <string name="plugin_catalog_loading">Caricamento catalogo…</string>
+    <string name="plugin_catalog_load_failed">Impossibile caricare il catalogo. Controlla la connessione e riprova.</string>
+    <string name="plugin_catalog_install_failed">Installazione fallita o release modificata. Aggiorna il catalogo e riprova.</string>
+    <string name="plugin_catalog_installed_note">Estensione installata. Abilitala dalla schermata Plugin quando vuoi.</string>
+    <string name="plugin_catalog_extensions">Estensioni</string>
+    <string name="plugin_catalog_examples">Esempi e modelli</string>
+    <string name="plugin_catalog_file_info">Release %1$d · %2$d KiB</string>
+    <string name="plugin_catalog_provider_version">Versione %1$s</string>
+    <string name="plugin_catalog_installing">Installazione…</string>
+    <string name="plugin_catalog_installed">Installata</string>
+    <string name="plugin_catalog_install">Installa</string>
+    <string name="plugin_catalog_refresh">Aggiorna</string>
+    <string name="plugin_local_package_label">Pacchetto locale</string>
+    <string name="update_error_invalid_tag">Il tag della release deve essere una versione numerica stabile (ad esempio v2.6.2).</string>
+</resources>

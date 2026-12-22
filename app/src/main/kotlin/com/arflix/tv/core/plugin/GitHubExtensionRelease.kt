@@ -70,6 +70,12 @@ internal object GitHubExtensionRelease {
         return item
     }
 
+    /** Identify installed packages without ever treating an unrelated signed publisher as ours. */
+    fun matchesInstalled(entry: Entry, repo: PluginRepository): Boolean =
+        repo.url.startsWith(com.arflix.tv.domain.model.LOCAL_PLUGIN_PREFIX) &&
+            (repo.githubReleaseId == entry.id || repo.url == com.arflix.tv.domain.model.LOCAL_PLUGIN_PREFIX + entry.sha256 ||
+                (repo.localUpdate == null && (repo.localSourceFilename ?: repo.name + ".js") == entry.fileName))
+
     fun allowedRedirect(url: HttpUrl): Boolean =
         url.isHttps && url.port == 443 && url.username.isEmpty() && url.password.isEmpty() &&
             url.fragment == null && url.host in setOf("release-assets.githubusercontent.com", "objects.githubusercontent.com")

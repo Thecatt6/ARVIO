@@ -86,6 +86,7 @@ fun PluginScreen(
     val uiState by viewModel.uiState.collectAsState()
     val addonSettings by viewModel.settings.collectAsState()
     val updatingLocal by viewModel.updatingLocal.collectAsState()
+    val catalog by viewModel.catalog.collectAsState()
     var showAddDialog by remember { mutableStateOf(false) }
     val localPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) viewModel.importLocalPlugin(uri)
@@ -121,7 +122,7 @@ fun PluginScreen(
         }
     }
 
-    val modalOpen = showAddDialog || showResetDialog || (repoToDelete != null) || addonSettings != null
+    val modalOpen = showAddDialog || showResetDialog || (repoToDelete != null) || addonSettings != null || catalog != null
     LaunchedEffect(modalOpen) {
         onModalStateChanged(modalOpen)
     }
@@ -132,8 +133,7 @@ fun PluginScreen(
                 0 -> { showAddDialog = true }
                 in 1..repositories.size -> {
                     val repo = repositories[enterTrigger - 1]
-                    viewModel.onEvent(PluginUiEvent.RemoveRepository(repo.id))
-                    onFocusedIndexChanged((enterTrigger - 1).coerceAtLeast(0))
+                    repoToDelete = repo
                 }
                 in (1 + repositories.size)..(repositories.size + scrapersCount) -> {
                     if (scrapers.isNotEmpty()) {
@@ -157,7 +157,8 @@ fun PluginScreen(
     }
 
     BackHandler(enabled = modalOpen) {
-        if (addonSettings != null) viewModel.dismissSettings()
+        if (catalog != null) viewModel.dismissCatalog()
+        else if (addonSettings != null) viewModel.dismissSettings()
         else if (showAddDialog) showAddDialog = false
         else if (showResetDialog) showResetDialog = false
         else if (repoToDelete != null) repoToDelete = null
@@ -200,7 +201,7 @@ fun PluginScreen(
                         MobileSettingsRow(
                             icon = Icons.Default.Extension,
                             title = repo.name,
-                            subtitle = repo.url,
+                            subtitle = if (repo.isLocalImport()) stringResource(R.string.plugin_local_package_label) else repo.url,
                             value = stringResource(R.string.delete),
                             isFocused = false,
                             showDivider = idx < repositories.lastIndex,
@@ -225,7 +226,7 @@ fun PluginScreen(
                         MobileSettingsRow(
                             icon = Icons.Default.Extension,
                             title = scraper.name,
-                            subtitle = scraper.id,
+                            subtitle = stringResource(R.string.plugin_catalog_provider_version, scraper.version),
                             value = if (scraper.enabled) stringResource(R.string.on) else stringResource(R.string.off),
                             isFocused = false,
                             showDivider = idx < scrapers.lastIndex,
@@ -365,9 +366,9 @@ fun PluginScreen(
                         focusedIndex = focusedIndex,
                         icon = Icons.Default.Delete,
                         title = repo.name,
-                        subtitle = repo.url,
+                        subtitle = if (repo.isLocalImport()) stringResource(R.string.plugin_local_package_label) else repo.url,
                         value = stringResource(R.string.delete),
-                        onClick = { viewModel.onEvent(PluginUiEvent.RemoveRepository(repo.id)) }
+                        onClick = { repoToDelete = repo }
                     )
                     Spacer(modifier = Modifier.height(12.dp))
                 }
@@ -397,7 +398,7 @@ fun PluginScreen(
                         index = slotIndex,
                         focusedIndex = focusedIndex,
                         title = scraper.name,
-                        subtitle = scraper.id,
+                        subtitle = stringResource(R.string.plugin_catalog_provider_version, scraper.version),
                         isEnabled = scraper.enabled,
                         onToggle = { enabled -> viewModel.onEvent(PluginUiEvent.ToggleScraper(scraper.id, enabled)) }
                     )
@@ -488,6 +489,9 @@ fun PluginScreen(
             onDismiss = viewModel::dismissSettings)
     }
 
+    catalog?.let { ExtensionCatalogDialog(it, repositories, viewModel::openCatalog,
+        viewModel::installCatalogEntry, viewModel::dismissCatalog) }
+
     if (showAddDialog) {
         AddRepoDialog(
             onSave = { url ->
@@ -503,6 +507,9 @@ fun PluginScreen(
                     try { localPicker.launch(arrayOf("*/*")) }
                     catch (_: android.content.ActivityNotFoundException) { viewModel.localFilePickerUnavailable() }
                 }
+            } else null,
+            onCatalog = if (viewModel.supportsLocalImport) {
+                { showAddDialog = false; viewModel.openCatalog() }
             } else null
         )
     }
@@ -605,7 +612,8 @@ fun FocusableSettingsToggleRow(
 fun AddRepoDialog(
     onSave: (String) -> Unit,
     onDismiss: () -> Unit,
-    onImport: (() -> Unit)? = null
+    onImport: (() -> Unit)? = null,
+    onCatalog: (() -> Unit)? = null
 ) {
     HideDialogSystemBars()
     var value by remember { mutableStateOf("") }
@@ -629,6 +637,7 @@ fun AddRepoDialog(
             modifier = Modifier
                 .fillMaxSize()
                 .imePadding()
+                .padding(16.dp)
                 .onPreviewKeyEvent { event ->
                     if (event.type == KeyEventType.KeyDown &&
                         (event.key == Key.Back || event.key == Key.Escape)) {
@@ -641,11 +650,12 @@ fun AddRepoDialog(
         ) {
             Box(
                 modifier = Modifier
-                    .width(520.dp)
+                    .widthIn(max = 520.dp)
+                    .fillMaxWidth()
                     .clip(RoundedCornerShape(16.dp))
                     .background(BackgroundElevated)
             ) {
-                Column(modifier = Modifier.fillMaxWidth().padding(24.dp)) {
+                Column(modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(24.dp)) {
                     Text(
                         text = stringResource(R.string.plugin_screen_add_repo_dialog_title),
                         style = ArflixTypography.sectionTitle,
@@ -677,6 +687,16 @@ fun AddRepoDialog(
                         onValues = { values -> values.firstOrNull()?.trim()?.takeIf { it.isNotEmpty() }?.let { value = it } },
                     )
 
+                    if (onCatalog != null) {
+                        Spacer(modifier = Modifier.height(12.dp))
+                        var catalogFocused by remember { mutableStateOf(false) }
+                        Box(Modifier.fillMaxWidth().onFocusChanged { catalogFocused = it.isFocused }
+                            .clip(RoundedCornerShape(8.dp))
+                            .border(if (catalogFocused) 2.dp else 1.dp, if (catalogFocused) Pink else TextSecondary.copy(alpha = 0.3f), RoundedCornerShape(8.dp))
+                            .clickable { onCatalog() }.padding(12.dp), contentAlignment = Alignment.Center) {
+                            Text(stringResource(R.string.plugin_catalog_title), color = TextPrimary, style = ArflixTypography.button)
+                        }
+                    }
                     if (onImport != null) {
                         Spacer(modifier = Modifier.height(12.dp))
                         var importFocused by remember { mutableStateOf(false) }

@@ -9,6 +9,7 @@ import com.google.gson.Gson
 import com.google.gson.annotations.SerializedName
 import dagger.hilt.android.qualifiers.ApplicationContext
 import okhttp3.OkHttpClient
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.Request
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -75,10 +76,16 @@ class AppUpdateRepository @Inject constructor(
                         error(context.getString(R.string.update_error_draft_prerelease))
                     }
 
-                    val tag = dto.tagName?.takeIf { it.isNotBlank() }
-                        ?: dto.name?.takeIf { it.isNotBlank() }
-                        ?: error(context.getString(R.string.update_error_missing_release_tag))
-                    val asset = AbiSelector.chooseBestApkAsset(dto.assets)
+                    val tag = dto.tagName?.takeIf { VersionUtils.isStableTag(it) }
+                        ?: error(context.getString(R.string.update_error_invalid_tag))
+                    val trustedAssets = dto.assets.filter { asset ->
+                        val url = asset.browserDownloadUrl.toHttpUrlOrNull()
+                        url != null && url.isHttps && url.host == "github.com" && url.port == 443 &&
+                            url.username.isEmpty() && url.password.isEmpty() && url.query == null && url.fragment == null &&
+                            url.pathSegments == listOf(BuildConfig.GITHUB_OWNER, BuildConfig.GITHUB_REPO,
+                                "releases", "download", tag, asset.name)
+                    }
+                    val asset = AbiSelector.chooseBestApkAsset(trustedAssets)
                         ?: error(context.getString(R.string.update_error_no_apk_asset))
 
                     AppUpdate(

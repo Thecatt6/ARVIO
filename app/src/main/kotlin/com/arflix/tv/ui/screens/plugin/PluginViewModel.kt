@@ -6,6 +6,7 @@ import android.content.Context
 import android.net.Uri
 import android.provider.OpenableColumns
 import com.arflix.tv.core.plugin.LocalPluginPackage
+import com.arflix.tv.core.plugin.GitHubExtensionRelease
 import com.arflix.tv.core.plugin.PluginSettingsSchema
 import com.arflix.tv.core.plugin.PluginSettingField
 import com.arflix.tv.data.local.PluginDataStore
@@ -118,6 +119,45 @@ class PluginViewModel @Inject constructor(
     }
 
     val supportsLocalImport: Boolean get() = pluginManager.supportsLocalImport
+
+    private var catalogGeneration = 0
+    private val _catalog = MutableStateFlow<ExtensionCatalogState?>(null)
+    internal val catalog = _catalog.asStateFlow()
+
+    internal fun openCatalog() {
+        if (!supportsLocalImport || _catalog.value?.installing != null || _catalog.value?.loading == true) return
+        val generation = ++catalogGeneration
+        _catalog.value = ExtensionCatalogState(loading = true)
+        viewModelScope.launch {
+            val result = pluginManager.listGitHubExtensions()
+            if (generation != catalogGeneration || _catalog.value == null) return@launch
+            _catalog.value = result.fold(
+                onSuccess = { ExtensionCatalogState(entries = it) },
+                onFailure = { ExtensionCatalogState(error = R.string.plugin_catalog_load_failed) }
+            )
+        }
+    }
+
+    internal fun dismissCatalog() {
+        if (_catalog.value?.installing == null) {
+            catalogGeneration++
+            _catalog.value = null
+        }
+    }
+
+    internal fun installCatalogEntry(entry: GitHubExtensionRelease.Entry) {
+        val state = _catalog.value ?: return
+        if (state.installing != null || state.loading || entry !in state.entries) return
+        _catalog.value = state.copy(installing = entry.id, error = null, installed = null)
+        viewModelScope.launch {
+            val result = pluginManager.installGitHubExtension(entry)
+            _catalog.update { current ->
+                current?.copy(installing = null,
+                    error = if (result.isFailure) R.string.plugin_catalog_install_failed else null,
+                    installed = if (result.isSuccess) entry.id else null)
+            }
+        }
+    }
 
     private val _updatingLocal = MutableStateFlow<Set<String>>(emptySet())
     internal val updatingLocal = _updatingLocal.asStateFlow()

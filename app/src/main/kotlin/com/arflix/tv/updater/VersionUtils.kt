@@ -1,32 +1,24 @@
 package com.arflix.tv.updater
 
 object VersionUtils {
-    fun normalize(raw: String?): String {
-        if (raw.isNullOrBlank()) return ""
-        return raw.trim().removePrefix("v").removePrefix("V")
-    }
+    fun normalize(raw: String?): String =
+        raw.orEmpty().trim().removePrefix("v").removePrefix("V")
 
-    private fun parseVersionParts(raw: String?): List<Int>? {
-        val normalized = normalize(raw)
-        if (normalized.isBlank()) return null
+    private val stable = Regex("[0-9]+(?:\\.[0-9]+){0,3}")
+    private val installed = Regex("([0-9]+(?:\\.[0-9]+){0,3})(?:[-_][A-Za-z0-9.-]+)?")
 
-        val parts = normalized.split('.', '-', '_')
-            .filter { it.isNotBlank() }
-            .mapNotNull { token -> token.takeWhile { it.isDigit() }.toIntOrNull() }
+    /** Only stable numeric release tags count as app updates. */
+    fun isStableTag(raw: String?): Boolean = parseVersionParts(normalize(raw), false) != null
 
-        return parts.takeIf { it.isNotEmpty() }
+    private fun parseVersionParts(value: String, local: Boolean): List<Int>? {
+        val numeric = if (local) installed.matchEntire(value)?.groupValues?.get(1)
+            else value.takeIf { stable.matches(it) }
+        return numeric?.split('.')?.map { it.toIntOrNull() ?: return null }
     }
 
     fun isRemoteNewer(remote: String?, local: String?): Boolean {
-        val remoteParts = parseVersionParts(remote)
-        val localParts = parseVersionParts(local)
-
-        if (remoteParts == null || localParts == null) {
-            val r = normalize(remote)
-            val l = normalize(local)
-            return r.isNotBlank() && l.isNotBlank() && r != l
-        }
-
+        val remoteParts = parseVersionParts(normalize(remote), false) ?: return false
+        val localParts = parseVersionParts(normalize(local), true) ?: return false
         val max = maxOf(remoteParts.size, localParts.size)
         for (i in 0 until max) {
             val r = remoteParts.getOrElse(i) { 0 }

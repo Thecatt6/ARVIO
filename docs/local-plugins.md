@@ -173,3 +173,13 @@ For each new version:
    check reports that no release is available yet.
 
 An APK with a different signature cannot update an existing installation.
+
+### Browse and install from GitHub
+
+Settings → Plugins → Add repository → **Browse GitHub extensions** lists
+verified manifest entries (including examples separately). Install one JS at
+a time without using the Android file picker. An already installed matching
+package is marked Installed. If the selected release changes while the catalog
+is open, refresh and select again. New installations stay disabled until you
+enable them; automatic updates remain a separate opt-in. The app does not
+install other assets or automatically execute newly downloaded code.

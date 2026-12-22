@@ -35,6 +35,11 @@ class PluginManager @Inject constructor() {
         Result.failure(Exception("Plugins are not supported in this version"))
     suspend fun checkAutomaticLocalUpdates() {}
 
+    internal suspend fun listGitHubExtensions(): Result<List<GitHubExtensionRelease.Entry>> =
+        Result.failure(Exception("Plugins are not supported in this version"))
+    internal suspend fun installGitHubExtension(selected: GitHubExtensionRelease.Entry): Result<PluginRepository> =
+        Result.failure(Exception("Plugins are not supported in this version"))
+
     suspend fun importLocalPlugin(filename: String, bytes: ByteArray): Result<PluginRepository> =
         Result.failure(Exception("Plugins are not supported in this version"))
 

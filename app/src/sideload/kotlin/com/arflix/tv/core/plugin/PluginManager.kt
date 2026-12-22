@@ -384,11 +384,42 @@ class PluginManager @Inject constructor(
 
     /** New installs remain disabled until enabled; automatic updates require separate opt-in. */
     suspend fun importLocalPlugin(filename: String, bytes: ByteArray): Result<PluginRepository> =
+        installLocalPackage { prepareLocalPackage(filename, bytes) }
+
+    internal suspend fun listGitHubExtensions(): Result<List<GitHubExtensionRelease.Entry>> =
+        withContext(Dispatchers.IO) {
+            try { Result.success(githubReleaseClient.manifest().files) }
+            catch (e: Exception) {
+                if (e is kotlinx.coroutines.CancellationException) throw e
+                Result.failure(e)
+            }
+        }
+
+    /** Install only the asset the user reviewed. Never silently substitute a newly published file. */
+    internal suspend fun installGitHubExtension(selected: GitHubExtensionRelease.Entry): Result<PluginRepository> =
+        installLocalPackage {
+            val entry = githubReleaseClient.manifest().files.singleOrNull { it == selected }
+                ?: error("GitHub release changed; reload the catalog")
+            require(dataStore.repositories.first().none { GitHubExtensionRelease.matchesInstalled(entry, it) }) {
+                "Extension already installed; use updates"
+            }
+            val bytes = githubReleaseClient.download(entry)
+            val prepared = prepareLocalPackage(entry.fileName, bytes)
+            val (scraper, code) = prepared.scripts.single()
+            require(prepared.repo.localUpdate == null && scraper.localAddonManifest?.id == entry.addonId &&
+                (scraper.localAddonManifest != null) == (entry.contract == "handleResource"))
+            PluginSettingsSchema.read(code)
+            prepared.copy(repo = prepared.repo.copy(githubReleaseId = entry.id,
+                githubReleaseVersion = entry.version),
+                scripts = listOf(scraper.copy(version = entry.version.toString()) to code))
+        }
+
+    private suspend fun installLocalPackage(prepare: suspend () -> PreparedLocalPackage): Result<PluginRepository> =
         withContext(Dispatchers.IO) {
             localImportMutex.withLock {
                 val written = mutableSetOf<String>()
                 try {
-                    val prepared = prepareLocalPackage(filename, bytes)
+                    val prepared = prepare()
                     val repos = dataStore.repositories.first()
                     val publisher = prepared.repo.localUpdate
                     require(repos.none { it.id == prepared.repo.id || it.url == prepared.repo.url || (publisher != null &&
