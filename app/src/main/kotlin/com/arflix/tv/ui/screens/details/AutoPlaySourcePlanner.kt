@@ -13,22 +13,51 @@ internal const val AUTOPLAY_MAX_WAIT_MS = 2000L
 // rip arrive, instead of waiting on slow addons — 4K quality can't be beaten.
 internal const val AUTOPLAY_TOP_TIER_SETTLE_MS = 450L
 internal const val AUTOPLAY_SOURCE_RECHECK_MS = 120L
+
+// Player autoplay waits longer while plugins/addons are still running so a slower
+// provider offering 1080p/1440p/4K is not preempted by the first lower-quality stream.
+internal const val PLAYER_AUTOPLAY_MAX_WAIT_MS = 8_000L
+// Once a 4K/8K candidate arrives, wait briefly for a better 4K/8K option without
+// stalling on slower providers that are unlikely to beat it.
+internal const val PLAYER_AUTOPLAY_TOP_TIER_SETTLE_MS = 1_200L
+
 private const val TOP_TIER_QUALITY_SCORE = 4
 
+internal const val QUALITY_RANK_UNKNOWN = 0
+internal const val QUALITY_RANK_240P = 1
+internal const val QUALITY_RANK_360P = 2
+internal const val QUALITY_RANK_480P = 3
+internal const val QUALITY_RANK_720P = 4
+internal const val QUALITY_RANK_1080P = 5
+internal const val QUALITY_RANK_1440P = 6
+internal const val QUALITY_RANK_4K = 7
+internal const val QUALITY_RANK_8K = 8
+
 private object AutoPlayRegexes {
-    val fourKRegex = Regex("""\b4[kK]\b""")
-    val eightKRegex = Regex("""\b8[kK]\b""")
+    val twoKRegex = Regex("""(?<![A-Za-z0-9])2K(?![A-Za-z0-9])""", RegexOption.IGNORE_CASE)
+    val qhdRegex = Regex("""(?<![A-Za-z0-9])QHD(?![A-Za-z0-9])""", RegexOption.IGNORE_CASE)
+    val fhdRegex = Regex("""(?<![A-Za-z0-9])FHD(?![A-Za-z0-9])""", RegexOption.IGNORE_CASE)
+    val fourKRegex = Regex("""(?<![A-Za-z0-9])4K(?![A-Za-z0-9])""", RegexOption.IGNORE_CASE)
+    val uhdRegex = Regex("""(?<![A-Za-z0-9])UHD(?![A-Za-z0-9])""", RegexOption.IGNORE_CASE)
+    val eightKRegex = Regex("""(?<![A-Za-z0-9])8K(?![A-Za-z0-9])""", RegexOption.IGNORE_CASE)
     val sizeRegex = Regex("""(?i)(\d+(?:[\.,]\d+)?)\s*(TB|GB|MB|KB|B|GiB|MiB|KiB)?""")
 }
 
-/** Score quality from all stream text because addons do not fill the quality field consistently. */
-internal fun qualityScoreForAutoPlay(stream: StreamSource): Int {
+/**
+ * Fine-grained resolution rank across all stream metadata because addons and JS
+ * plugins do not fill the quality field consistently (and plugins also emit 1440p/360p/240p).
+ */
+internal fun qualityRankForAutoPlay(stream: StreamSource): Int {
     val combined = buildString {
         append(stream.quality)
         append(' ')
         append(stream.source)
         append(' ')
         append(stream.addonName)
+        stream.rawLabel?.let {
+            append(' ')
+            append(it)
+        }
         stream.behaviorHints?.filename?.let {
             append(' ')
             append(it)
@@ -39,11 +68,36 @@ internal fun qualityScoreForAutoPlay(stream: StreamSource): Int {
         }
     }
     return when {
-        combined.contains("4320p", ignoreCase = true) || AutoPlayRegexes.eightKRegex.containsMatchIn(combined) -> 5
-        combined.contains("2160p", ignoreCase = true) || AutoPlayRegexes.fourKRegex.containsMatchIn(combined) -> 4
-        combined.contains("1080p", ignoreCase = true) -> 3
-        combined.contains("720p", ignoreCase = true) -> 2
-        combined.contains("480p", ignoreCase = true) -> 1
+        combined.contains("4320p", ignoreCase = true) || AutoPlayRegexes.eightKRegex.containsMatchIn(combined) -> QUALITY_RANK_8K
+        combined.contains("2160p", ignoreCase = true) || AutoPlayRegexes.fourKRegex.containsMatchIn(combined) || AutoPlayRegexes.uhdRegex.containsMatchIn(combined) -> QUALITY_RANK_4K
+        combined.contains("1440p", ignoreCase = true) || AutoPlayRegexes.twoKRegex.containsMatchIn(combined) || AutoPlayRegexes.qhdRegex.containsMatchIn(combined) -> QUALITY_RANK_1440P
+        combined.contains("1080p", ignoreCase = true) || combined.contains("1080i", ignoreCase = true) || AutoPlayRegexes.fhdRegex.containsMatchIn(combined) -> QUALITY_RANK_1080P
+        combined.contains("720p", ignoreCase = true) || combined.contains("720i", ignoreCase = true) -> QUALITY_RANK_720P
+        combined.contains("576p", ignoreCase = true) || combined.contains("480p", ignoreCase = true) -> QUALITY_RANK_480P
+        combined.contains("360p", ignoreCase = true) -> QUALITY_RANK_360P
+        combined.contains("240p", ignoreCase = true) -> QUALITY_RANK_240P
+        else -> QUALITY_RANK_UNKNOWN
+    }
+}
+
+private fun qualityTierToRank(tier: Int): Int = when {
+    tier <= 0 -> QUALITY_RANK_UNKNOWN
+    tier == 1 -> QUALITY_RANK_480P
+    tier == 2 -> QUALITY_RANK_720P
+    tier == 3 -> QUALITY_RANK_1080P
+    tier == 4 -> QUALITY_RANK_4K
+    tier == 5 -> QUALITY_RANK_8K
+    else -> Int.MAX_VALUE
+}
+
+/** Score quality from all stream text because addons do not fill the quality field consistently. */
+internal fun qualityScoreForAutoPlay(stream: StreamSource): Int {
+    return when (qualityRankForAutoPlay(stream)) {
+        QUALITY_RANK_8K -> 5
+        QUALITY_RANK_4K -> 4
+        QUALITY_RANK_1440P, QUALITY_RANK_1080P -> 3
+        QUALITY_RANK_720P -> 2
+        QUALITY_RANK_480P -> 1
         else -> 0
     }
 }
@@ -51,9 +105,10 @@ internal fun qualityScoreForAutoPlay(stream: StreamSource): Int {
 internal fun matchesAutoplayLimits(stream: StreamSource, minimumQuality: Int, limits: AutoplayLimits): Boolean {
     // Never picked on its own: playing it only shows the addon's "downloading" video.
     if (isAwaitingDebridDownload(stream)) return false
-    val quality = qualityScoreForAutoPlay(stream)
-    if (quality < minimumQuality) return false
-    if (limits.qualityScore != Int.MAX_VALUE && (quality == 0 || quality > limits.qualityScore)) return false
+    val rank = qualityRankForAutoPlay(stream)
+    if (rank < qualityTierToRank(minimumQuality)) return false
+    val maxRank = qualityTierToRank(limits.qualityScore)
+    if (maxRank != Int.MAX_VALUE && (rank == QUALITY_RANK_UNKNOWN || rank > maxRank)) return false
     if (limits.sizeBytes > 0L) {
         // Use the larger known value so rounded display sizes cannot bypass a cap.
         val size = maxOf(autoPlaySizeBytes(stream), stream.behaviorHints?.videoSize ?: 0L)
@@ -75,7 +130,7 @@ internal fun bestAutoPlayStream(
             // `notWebReady` HTTP sources (e.g. direct MKV rips) are fully playable on the
             // native ExoPlayer, so they are eligible; webReady only breaks ties at equal
             // quality+size so a known-simple URL wins a coin-flip.
-            compareByDescending<StreamSource> { qualityScoreForAutoPlay(it) }
+            compareByDescending<StreamSource> { qualityRankForAutoPlay(it) }
                 .thenByDescending { autoPlaySizeBytes(it) }
                 .thenByDescending { if (it.behaviorHints?.notWebReady == true) 0 else 1 }
                 .thenByDescending { if (it.behaviorHints?.cached == true) 1 else 0 }
@@ -173,3 +228,48 @@ internal fun shouldWaitForAutoPlaySources(
     }
     return isLoadingStreams
 }
+
+/**
+ * Computes how long player autoplay should keep waiting for higher-quality sources
+ * from slower addons/plugins before starting [selectedStream].
+ *
+ * - Search finished (`!searchActive`) -> start now (`0L`).
+ * - Ceiling reached (`elapsedMs >= maxWaitMs`) -> start now (`0L`).
+ * - 4K/8K candidate found -> settle briefly from [topTierFirstSeenElapsedMs], capped at [maxWaitMs].
+ * - Sub-4K candidate found -> wait for remaining providers up to [maxWaitMs].
+ */
+internal fun remainingAutoplayWaitMs(
+    searchActive: Boolean,
+    selectedStream: StreamSource?,
+    elapsedMs: Long,
+    topTierFirstSeenElapsedMs: Long? = null,
+    maxWaitMs: Long = PLAYER_AUTOPLAY_MAX_WAIT_MS,
+    topTierSettleMs: Long = PLAYER_AUTOPLAY_TOP_TIER_SETTLE_MS
+): Long {
+    if (!searchActive) return 0L
+    val remainingToCeiling = (maxWaitMs - elapsedMs).coerceAtLeast(0L)
+    if (remainingToCeiling == 0L) return 0L
+    if (selectedStream == null) return remainingToCeiling
+    if (qualityRankForAutoPlay(selectedStream) >= QUALITY_RANK_4K) {
+        val seenAt = topTierFirstSeenElapsedMs ?: elapsedMs
+        val remainingToSettle = (topTierSettleMs - (elapsedMs - seenAt).coerceAtLeast(0L)).coerceAtLeast(0L)
+        return minOf(remainingToCeiling, remainingToSettle)
+    }
+    return remainingToCeiling
+}
+
+internal fun shouldWaitForHighestQualityAutoPlay(
+    searchActive: Boolean,
+    selectedStream: StreamSource?,
+    elapsedMs: Long,
+    topTierFirstSeenElapsedMs: Long? = null,
+    maxWaitMs: Long = PLAYER_AUTOPLAY_MAX_WAIT_MS,
+    topTierSettleMs: Long = PLAYER_AUTOPLAY_TOP_TIER_SETTLE_MS
+): Boolean = remainingAutoplayWaitMs(
+    searchActive = searchActive,
+    selectedStream = selectedStream,
+    elapsedMs = elapsedMs,
+    topTierFirstSeenElapsedMs = topTierFirstSeenElapsedMs,
+    maxWaitMs = maxWaitMs,
+    topTierSettleMs = topTierSettleMs
+) > 0L
