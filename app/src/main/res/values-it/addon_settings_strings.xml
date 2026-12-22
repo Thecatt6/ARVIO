@@ -1,7 +1,7 @@
 <resources>
     <string name="plugin_settings_title">Impostazioni addon</string>
     <string name="plugin_settings_configure">Configura</string>
-    <string name="plugin_settings_local_note">Le impostazioni restano su questo dispositivo. Configura solo addon fidati.</string>
+    <string name="plugin_settings_local_note">Le altre impostazioni restano su questo dispositivo. Configura solo estensioni affidabili.</string>
     <string name="plugin_settings_loading">Caricamento impostazioni…</string>
     <string name="plugin_settings_not_declared">Questo addon non dichiara impostazioni configurabili.</string>
     <string name="plugin_settings_load_error">Impossibile leggere le impostazioni dell’addon.</string>
@@ -11,4 +11,11 @@
     <string name="plugin_settings_save">Salva</string>
     <string name="plugin_settings_saving">Salvataggio…</string>
     <string name="plugin_settings_saved">Impostazioni addon salvate.</string>
+    <string name="plugin_settings_cloud_backup">Backup opzioni portabili attuali</string>
+    <string name="plugin_settings_cloud_restore">Ripristina opzioni portabili</string>
+    <string name="plugin_settings_cloud_hint">Sono incluse solo le opzioni dichiarate dall’estensione adatte al backup cloud. Password, testo, numeri e JSON sono esclusi. Il backup usa le scelte attuali; il ripristino modifica solo la bozza.</string>
+    <string name="plugin_settings_cloud_saved">Opzioni portabili salvate nel tuo account.</string>
+    <string name="plugin_settings_cloud_empty">Nessuna opzione salvata compatibile.</string>
+    <string name="plugin_settings_cloud_restored">Opzioni ripristinate nella bozza. Premi Salva per applicarle.</string>
+    <string name="plugin_settings_cloud_error">Backup o ripristino non riuscito. Controlla account e connessione.</string>
 </resources>

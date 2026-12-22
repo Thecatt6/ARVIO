@@ -25,6 +25,13 @@ class ExtensionLibrarySyncTest {
         assertTrue(ExtensionLibrarySync.installedIds(listOf(entry), unrelated).isEmpty())
     }
 
+    @Test fun automaticBookmarkBackupRecognizesOnlyPreviouslyLinkedPackages() {
+        val linked = repo.copy(githubReleaseId = entry.id, githubReleaseVersion = 2)
+        assertEquals(setOf(entry.id), ExtensionLibrarySync.linkedIds(listOf(linked)))
+        assertTrue(ExtensionLibrarySync.linkedIds(listOf(repo, linked.copy(githubReleaseVersion = null),
+            linked.copy(githubReleaseId = "../bad"), linked.copy(url = "https://example.org/repo"))).isEmpty())
+    }
+
     @Test fun uploadsOnlyMissingIdsAndNoSecrets() {
         val json = ExtensionLibrarySync.newBookmarks(setOf("example", "other"), setOf("other", "remote"))
         val item = JsonParser.parseString(json).asJsonArray.single().asJsonObject

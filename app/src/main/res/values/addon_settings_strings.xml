@@ -1,7 +1,7 @@
 <resources>
     <string name="plugin_settings_title">Addon settings</string>
     <string name="plugin_settings_configure">Configure</string>
-    <string name="plugin_settings_local_note">Settings stay on this device. Configure trusted addons only.</string>
+    <string name="plugin_settings_local_note">Other settings stay on this device. Configure trusted addons only.</string>
     <string name="plugin_settings_loading">Loading settings…</string>
     <string name="plugin_settings_not_declared">This addon does not declare configurable settings.</string>
     <string name="plugin_settings_load_error">Unable to read addon settings.</string>
@@ -11,4 +11,11 @@
     <string name="plugin_settings_save">Save</string>
     <string name="plugin_settings_saving">Saving…</string>
     <string name="plugin_settings_saved">Addon settings saved.</string>
+    <string name="plugin_settings_cloud_backup">Back up current portable options</string>
+    <string name="plugin_settings_cloud_restore">Restore portable options</string>
+    <string name="plugin_settings_cloud_hint">Only options explicitly marked for cloud backup by the extension are included. Passwords, text, numbers and JSON are excluded. Backup uses the current choices; restore changes the draft only.</string>
+    <string name="plugin_settings_cloud_saved">Portable options backed up to your account.</string>
+    <string name="plugin_settings_cloud_empty">No compatible saved options found.</string>
+    <string name="plugin_settings_cloud_restored">Options restored to the draft. Select Save to apply.</string>
+    <string name="plugin_settings_cloud_error">Unable to back up or restore options. Check account and connection.</string>
 </resources>

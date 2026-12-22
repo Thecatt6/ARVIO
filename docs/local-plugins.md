@@ -192,11 +192,11 @@ of installed catalog extensions and displays previously saved extensions with a
 **Restore** action. Restoring downloads the current verified release asset, not
 code from the database, and keeps the extension disabled until explicitly enabled.
 
-This is an additive, on-demand library backup: uninstalling on one device never
+This is an additive library backup (manual by default): uninstalling on one device never
 uninstalls on another. An unlinked manually imported JS must match the current
 release SHA-256 to be recognized; arbitrary local files and independently signed
-packages are intentionally excluded. No JS, per-addon settings, URLs, credentials,
-or enable/auto-update decisions are synced. Entries unavailable in the current
+packages are intentionally excluded. The library does not upload JS, per-addon settings, URLs, credentials,
+or enable/auto-update decisions. Entries unavailable in the current
 release are counted but cannot be restored.
 
 It uses the existing authenticated `pull_account_sync_items` and
@@ -209,3 +209,45 @@ packages against the locally recorded package digest. Missing or damaged files
 are reported without executing code. Archive packages and unknown digest formats
 are not verified by this check. An integrity match does not establish that the
 script is safe or that its streams work.
+
+
+**Automatic library sync** is optional on each device and bound to the signed-in
+account. When enabled, the application refreshes the library after login or local
+installation changes (debounced by three seconds) and every 30 minutes while
+its process remains active. Previously linked IDs are backed up without fetching
+GitHub; an unlinked standalone import is recognized only by the verified catalog.
+The last successful sync is shown in the catalog. Signing out clears consent.
+Automatic sync refreshes the bookmark list, but does not install or activate code;
+use Restore individually on the receiving device. These small authenticated RPC
+requests do not require a separate server or schema migration.
+
+### Portable settings backup
+
+For catalog-linked standalone JS extensions, the settings editor can explicitly
+back up and restore portable options. Authors must declare `"cloudBackup": true`
+on individual boolean or choice fields. Example:
+
+```js
+// @arvio-settings [{"key":"showExtras","label":"Show extras","type":"boolean","default":false,"cloudBackup":true}]
+```
+
+Only declared boolean and enumerated choice values are accepted, even if an
+author attempts to mark a password, arbitrary text, integer or JSON field.
+Authors must never mark sensitive options as portable. Backup stores the current
+draft of those options for the signed-in account; restore fills the draft only
+and requires Save to apply. Unknown values and incompatible schema choices are
+ignored. Existing extensions without this declaration are unchanged. This
+manual feature uses a separate scope `arvio_local_extension_settings_v1` and is
+never part of the automatic library upload. The app's stream-grouping preference
+also participates in the existing account preference sync.
+
+### Local session statistics
+
+The catalog shows aggregate requests, requests with results, empty/error
+responses and average elapsed time for installed local JavaScript extensions
+as they are normally used. An empty response can simply mean no matching result;
+large or unknown payload shapes are counted as requests without classifying
+their content. The statistics do not test playback, rank providers, or initiate
+network requests. They are bounded, held only in memory and reset on sign-out,
+plugin reset or the catalog's Reset session statistics action. No titles,
+media identifiers, URLs or response contents are retained or sent to Supabase.

@@ -15,7 +15,8 @@ internal data class PluginSettingField(
     val defaultValue: String,
     val required: Boolean,
     val options: List<String>,
-    val description: String?
+    val description: String?,
+    val cloudBackup: Boolean = false
 ) {
     fun value(raw: String, enforceRequired: Boolean = true): Any {
         require(raw.length <= if (type == PluginSettingType.JSON) 24_000 else 2_000) { "Value too long" }
@@ -85,7 +86,14 @@ internal object PluginSettingsSchema {
             } ?: false
             val description = obj.string("description")?.also { require(it.length <= 500) }
             require(type != PluginSettingType.PASSWORD || default.isEmpty()) { "Password defaults are not allowed" }
-            PluginSettingField(key, label, type, default, required, options, description).also {
+            val cloudBackup = obj.get("cloudBackup")?.let {
+                require(it.isJsonPrimitive && it.asJsonPrimitive.isBoolean) { "Invalid cloud backup flag" }
+                it.asBoolean
+            } ?: false
+            // Only explicit boolean/enumerated choices are portable. Never arbitrary strings,
+            // passwords, JSON or numeric values (which may be PINs).
+            PluginSettingField(key, label, type, default, required, options, description,
+                cloudBackup && type in setOf(PluginSettingType.BOOLEAN, PluginSettingType.CHOICE)).also {
                 it.value(default, false)
             }
         }

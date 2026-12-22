@@ -21,6 +21,7 @@ import androidx.tv.material3.Text
 import com.arflix.tv.R
 import com.arflix.tv.core.plugin.GitHubExtensionRelease
 import com.arflix.tv.core.plugin.LocalExtensionHealth
+import com.arflix.tv.core.plugin.ExtensionRuntimeStats
 import com.arflix.tv.domain.model.PluginRepository
 import com.arflix.tv.ui.theme.ArflixTypography
 import com.arflix.tv.ui.theme.BackgroundElevated
@@ -38,6 +39,9 @@ internal data class ExtensionCatalogState(
     val cloudBusy: Boolean = false,
     val cloudIds: Set<String>? = null,
     val cloudError: Int? = null,
+    val cloudLastSuccess: Long? = null,
+    val cloudAutoEnabled: Boolean = false,
+    val cloudCanSync: Boolean = false,
     val healthBusy: Boolean = false,
     val health: Map<String, LocalExtensionHealth.Status> = emptyMap()
 )
@@ -48,6 +52,7 @@ internal fun ExtensionCatalogDialog(
     repositories: List<PluginRepository>,
     onRefresh: () -> Unit,
     onSyncLibrary: () -> Unit,
+    onToggleAutomatic: () -> Unit,
     onCheckFiles: () -> Unit,
     onInstall: (GitHubExtensionRelease.Entry) -> Unit,
     onDismiss: () -> Unit
@@ -55,7 +60,8 @@ internal fun ExtensionCatalogDialog(
     HideDialogSystemBars()
     val closeFocus = remember { FocusRequester() }
     val shape = RoundedCornerShape(16.dp)
-    val busy = state.installing != null || state.cloudBusy || state.healthBusy
+    val busy = state.installing != null || state.healthBusy
+    val runtimeStats by ExtensionRuntimeStats.stats.collectAsState()
     MotionDialog(onDismissRequest = onDismiss, properties = DialogProperties(
         usePlatformDefaultWidth = false, dismissOnClickOutside = !busy, dismissOnBackPress = !busy
     )) {
@@ -79,14 +85,30 @@ internal fun ExtensionCatalogDialog(
                     if (state.installed != null) Text(stringResource(R.string.plugin_catalog_installed_note), color = TextPrimary)
                     CatalogAction(
                         stringResource(if (state.cloudBusy) R.string.plugin_library_syncing else R.string.plugin_library_sync),
-                        stringResource(R.string.plugin_library_sync_hint), "", !busy && !state.loading && state.entries.isNotEmpty(),
+                        stringResource(R.string.plugin_library_sync_hint), "", !busy && !state.cloudBusy && !state.loading && state.entries.isNotEmpty(),
                         onSyncLibrary
                     )
                     CatalogAction(
+                        stringResource(R.string.plugin_library_auto_title),
+                        stringResource(R.string.plugin_library_auto_hint),
+                        stringResource(if (state.cloudAutoEnabled) R.string.on else R.string.off),
+                        state.cloudCanSync && !busy, onToggleAutomatic
+                    )
+                    state.cloudLastSuccess?.let { time ->
+                        Text(stringResource(R.string.plugin_library_last_sync,
+                            java.text.DateFormat.getDateTimeInstance().format(java.util.Date(time))),
+                            color = TextSecondary, style = ArflixTypography.caption)
+                    }
+                    CatalogAction(
                         stringResource(if (state.healthBusy) R.string.plugin_health_checking else R.string.plugin_health_check),
-                        "", "", !busy && !state.loading && state.entries.isNotEmpty(),
+                        "", "", !busy && !state.cloudBusy && !state.loading && state.entries.isNotEmpty(),
                         onCheckFiles
                     )
+                    if (runtimeStats.isNotEmpty()) {
+                        CatalogAction(stringResource(R.string.plugin_stats_reset),
+                            stringResource(R.string.plugin_stats_hint), "", !busy,
+                            ExtensionRuntimeStats::clear)
+                    }
                     if (state.entries.isNotEmpty()) {
                         val entries = state.entries.sortedWith(compareBy<GitHubExtensionRelease.Entry> {
                             it.group != "extensions"
@@ -96,8 +118,10 @@ internal fun ExtensionCatalogDialog(
                                 Text(stringResource(if (entry.group == "extensions") R.string.plugin_catalog_extensions
                                     else R.string.plugin_catalog_examples), color = TextSecondary, style = ArflixTypography.caption)
                             }
-                            val installed = state.installed == entry.id || repositories.any {
-                                GitHubExtensionRelease.matchesInstalled(entry, it)
+                            val matchingRepo = repositories.firstOrNull { GitHubExtensionRelease.matchesInstalled(entry, it) }
+                            val installed = state.installed == entry.id || matchingRepo != null
+                            val metrics = matchingRepo?.let {
+                                ExtensionRuntimeStats.key(it.id, it.url.removePrefix("local-plugin:"))?.let(runtimeStats::get)
                             }
                             val status = when {
                                 state.installing == entry.id -> R.string.plugin_catalog_installing
@@ -116,6 +140,9 @@ internal fun ExtensionCatalogDialog(
                                                 LocalExtensionHealth.Status.DAMAGED -> R.string.plugin_health_damaged
                                                 LocalExtensionHealth.Status.UNKNOWN -> R.string.plugin_health_unknown
                                             })
+                                        } ?: "") + (metrics?.let {
+                                            "\n" + stringResource(R.string.plugin_stats_summary,
+                                                it.requests, it.withData, it.emptyOrError, it.averageMs)
                                         } ?: ""),
                                     action = stringResource(status),
                                     enabled = !busy && !installed,

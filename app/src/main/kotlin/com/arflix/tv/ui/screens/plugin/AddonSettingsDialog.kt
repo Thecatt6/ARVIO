@@ -42,7 +42,9 @@ internal data class AddonSettingsEditor(
     val loading: Boolean = false,
     val saving: Boolean = false,
     val error: PluginMessage? = null,
-    val fieldError: String? = null
+    val fieldError: String? = null,
+    val cloudReleaseId: String? = null,
+    val cloudNotice: Int? = null
 )
 
 @Composable
@@ -51,6 +53,8 @@ internal fun AddonSettingsDialog(
     onChange: (PluginSettingField, String) -> Unit,
     onReset: () -> Unit,
     onSave: () -> Unit,
+    onBackup: () -> Unit,
+    onRestore: () -> Unit,
     onDismiss: () -> Unit
 ) {
     HideDialogSystemBars()
@@ -71,6 +75,7 @@ internal fun AddonSettingsDialog(
                 editor.error?.let {
                     Text(stringResource(it.resourceId, *it.formatArgs.toTypedArray()), color = Color.Red)
                 }
+                editor.cloudNotice?.let { Text(stringResource(it), color = TextPrimary, style = ArflixTypography.caption) }
                 if (editor.loading) {
                     Text(stringResource(R.string.plugin_settings_loading), color = TextSecondary)
                 } else if (editor.fields.isEmpty() && editor.error == null) {
@@ -124,6 +129,11 @@ internal fun AddonSettingsDialog(
                                 }
                                 field.description?.let { Text(it, color = TextSecondary, style = ArflixTypography.caption) }
                             }
+                        }
+                        if (editor.cloudReleaseId != null && editor.fields.any { it.cloudBackup }) {
+                            Text(stringResource(R.string.plugin_settings_cloud_hint), color = TextSecondary, style = ArflixTypography.caption)
+                            SettingAction(stringResource(R.string.plugin_settings_cloud_backup), enabled = !editor.saving, onClick = onBackup)
+                            SettingAction(stringResource(R.string.plugin_settings_cloud_restore), enabled = !editor.saving, onClick = onRestore)
                         }
                     }
                 }

@@ -50,6 +50,7 @@ class PluginDataStore @Inject constructor(
     private val pluginsEnabledKey = booleanPreferencesKey("plugins_enabled")
     private val groupStreamsByRepositoryKey = booleanPreferencesKey("group_streams_by_repository")
     private val scraperSettingsKey = stringPreferencesKey("scraper_settings")
+    private val extensionLibraryOwnerKey = stringPreferencesKey("extension_library_auto_owner")
     private val localCodeMutex = Mutex()
 
     private val repoListType = Types.newParameterizedType(List::class.java, PluginRepository::class.java)
@@ -79,6 +80,18 @@ class PluginDataStore @Inject constructor(
 
     private suspend fun ensureCodeDir(): File = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
         codeDir.also { it.mkdirs() }
+    }
+
+    /** Local consent is tied to the signed-in account; never synced or shared with other accounts. */
+    val extensionLibraryOwner: Flow<String?> = effectiveProfileIdFlow.flatMapLatest { pid ->
+        store(pid).data.map { it[extensionLibraryOwnerKey] }
+    }.distinctUntilChanged()
+
+    suspend fun setExtensionLibraryOwner(owner: String?) {
+        store().edit { prefs ->
+            if (owner == null) prefs.remove(extensionLibraryOwnerKey)
+            else prefs[extensionLibraryOwnerKey] = owner
+        }
     }
 
     // Repositories

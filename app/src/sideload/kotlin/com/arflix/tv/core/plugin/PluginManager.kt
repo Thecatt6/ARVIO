@@ -309,10 +309,30 @@ class PluginManager @Inject constructor(
         } else {
             require(manifest.idPrefixes.isNullOrEmpty() || manifest.idPrefixes.any { request.id.startsWith(it) })
         }
-        val code = dataStore.getScraperCode(scraper.id) ?: throw java.io.IOException("Local addon is missing")
-        val fields = PluginSettingsSchema.read(code)
-        val settings = PluginSettingsSchema.effective(fields, dataStore.getScraperSettings(scraper.id))
-        return withContext(pluginDispatcher) { runtime.executeResource(code, request, scraper.id, settings) }
+        val key = ExtensionRuntimeStats.key(scraper.repositoryId, scraper.localCodeGeneration)
+        val epoch = ExtensionRuntimeStats.generation()
+        val started = android.os.SystemClock.elapsedRealtime()
+        var outcome = ExtensionRuntimeStats.Outcome.EMPTY_OR_ERROR
+        var cancelled = false
+        try {
+            val code = dataStore.getScraperCode(scraper.id) ?: throw java.io.IOException("Local addon is missing")
+            val fields = PluginSettingsSchema.read(code)
+            val settings = PluginSettingsSchema.effective(fields, dataStore.getScraperSettings(scraper.id))
+            return withContext(pluginDispatcher) {
+                runtime.executeResource(code, request, scraper.id, settings).also {
+                    if (key != null) outcome = ExtensionRuntimeStats.resourceOutcome(resource, it)
+                }
+            }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            // Navigation cancellation is not a provider failure; a timeout is diagnostic.
+            cancelled = e !is kotlinx.coroutines.TimeoutCancellationException
+            throw e
+        } finally {
+            if (key != null && !cancelled) {
+                ExtensionRuntimeStats.record(key, epoch, outcome,
+                    android.os.SystemClock.elapsedRealtime() - started)
+            }
+        }
     }
 
     /**
@@ -903,6 +923,7 @@ class PluginManager @Inject constructor(
 
     suspend fun setGroupStreamsByRepository(enabled: Boolean) {
         dataStore.setGroupStreamsByRepository(enabled)
+        triggerRemoteSync("plugin stream grouping=$enabled")
     }
 
     /**
@@ -1049,9 +1070,22 @@ class PluginManager @Inject constructor(
         season: Int?,
         episode: Int?
     ): List<LocalScraperResult> {
-        return when (scraper.type) {
-            RepositoryType.EXTERNAL_DEX -> executeExternalDexScraper(scraper, tmdbId, mediaType, season, episode)
-            RepositoryType.JS_PLUGIN -> executeJsScraper(scraper, tmdbId, mediaType, season, episode)
+        val key = ExtensionRuntimeStats.key(scraper.repositoryId, scraper.localCodeGeneration)
+        val epoch = ExtensionRuntimeStats.generation()
+        val started = android.os.SystemClock.elapsedRealtime()
+        var outcome = ExtensionRuntimeStats.Outcome.EMPTY_OR_ERROR
+        var cancelled = false
+        try {
+            return when (scraper.type) {
+                RepositoryType.EXTERNAL_DEX -> executeExternalDexScraper(scraper, tmdbId, mediaType, season, episode)
+                RepositoryType.JS_PLUGIN -> executeJsScraper(scraper, tmdbId, mediaType, season, episode)
+            }.also { outcome = if (it.isEmpty()) ExtensionRuntimeStats.Outcome.EMPTY_OR_ERROR else ExtensionRuntimeStats.Outcome.DATA }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            cancelled = e !is kotlinx.coroutines.TimeoutCancellationException
+            throw e
+        } finally {
+            if (key != null && !cancelled) ExtensionRuntimeStats.record(key, epoch, outcome,
+                android.os.SystemClock.elapsedRealtime() - started)
         }
     }
 
@@ -1113,6 +1147,7 @@ class PluginManager @Inject constructor(
             results.map { it.copy(provider = scraper.name) }
 
         } catch (e: Exception) {
+            if (e is kotlinx.coroutines.CancellationException) throw e
             Log.e(TAG, "Failed to execute scraper ${scraper.name}: ${e.message}", e)
             emptyList()
         }
@@ -1425,6 +1460,7 @@ class PluginManager @Inject constructor(
     }
 
     suspend fun clearAllPlugins() = localImportMutex.withLock {
+        ExtensionRuntimeStats.clear()
         dataStore.saveRepositories(emptyList())
         dataStore.saveScrapers(emptyList())
         dataStore.clearScraperSettings()

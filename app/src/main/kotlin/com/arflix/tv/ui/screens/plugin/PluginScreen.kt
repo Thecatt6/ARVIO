@@ -486,11 +486,13 @@ fun PluginScreen(
             onChange = viewModel::updateSetting,
             onReset = viewModel::resetSettingsDraft,
             onSave = viewModel::saveAddonSettings,
+            onBackup = { viewModel.backupAddonSettings(restore = false) },
+            onRestore = { viewModel.backupAddonSettings(restore = true) },
             onDismiss = viewModel::dismissSettings)
     }
 
     catalog?.let { ExtensionCatalogDialog(it, repositories, viewModel::openCatalog,
-        viewModel::syncExtensionLibrary, viewModel::checkCatalogFiles, viewModel::installCatalogEntry, viewModel::dismissCatalog) }
+        viewModel::syncExtensionLibrary, viewModel::toggleAutomaticLibrary, viewModel::checkCatalogFiles, viewModel::installCatalogEntry, viewModel::dismissCatalog) }
 
     if (showAddDialog) {
         AddRepoDialog(

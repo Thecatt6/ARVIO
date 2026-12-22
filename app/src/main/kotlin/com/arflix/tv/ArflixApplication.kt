@@ -80,6 +80,8 @@ class ArflixApplication : Application(), Configuration.Provider, ImageLoaderFact
     @Inject
     lateinit var cloudSyncCoordinatorLazy: dagger.Lazy<CloudSyncCoordinator>
     @Inject
+    lateinit var extensionLibraryLazy: dagger.Lazy<com.arflix.tv.core.plugin.ExtensionLibraryRepository>
+    @Inject
     lateinit var realtimeSyncManagerLazy: dagger.Lazy<RealtimeSyncManager>
     @Inject
     lateinit var watchlistRepositoryLazy: dagger.Lazy<WatchlistRepository>
@@ -244,6 +246,16 @@ class ArflixApplication : Application(), Configuration.Provider, ImageLoaderFact
                 throw e
             } catch (e: Exception) {
                 Log.w("ArflixApplication", "Failed to record app open analytics", e)
+            }
+        }
+
+        appScope.launch(Dispatchers.IO) {
+            delay(5_000)
+            try {
+                if (BuildConfig.FEATURE_PLUGINS_ENABLED) extensionLibraryLazy.get().observeAutomaticSync()
+            } catch (e: Exception) {
+                if (e is kotlinx.coroutines.CancellationException) throw e
+                Log.w("ARVIO", "Extension library observer stopped")
             }
         }
 

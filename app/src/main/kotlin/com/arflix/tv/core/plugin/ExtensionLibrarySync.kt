@@ -11,6 +11,14 @@ internal object ExtensionLibrarySync {
     const val PROFILE = "account"
     private val validId = Regex("[A-Za-z0-9_-]{1,100}")
 
+    /** Only installations previously linked to this release channel by a verified install/update. */
+    fun linkedIds(repos: List<PluginRepository>): Set<String> = repos.mapNotNullTo(linkedSetOf()) { repo ->
+        repo.githubReleaseId?.takeIf { id ->
+            id.matches(validId) && repo.localUpdate == null && repo.url.startsWith("local-plugin:") &&
+                (repo.githubReleaseVersion ?: 0) > 0
+        }
+    }
+
     /** Unlinked legacy files must match the verified release digest, not merely its filename. */
     fun installedIds(entries: List<GitHubExtensionRelease.Entry>, repos: List<PluginRepository>): Set<String> =
         entries.filter { entry -> repos.any { repo ->

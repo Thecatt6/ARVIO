@@ -915,6 +915,7 @@ class AuthRepository @Inject constructor(
      * Sign out
      */
     suspend fun signOut() {
+        runCatching { pluginDataStoreProvider.get().setExtensionLibraryOwner(null) }
         // Push final state before signing out, but never let a slow network/cloud
         // request trap the user on the settings screen.
         withTimeoutOrNull(2_500L) {
@@ -955,6 +956,7 @@ class AuthRepository @Inject constructor(
         ).forEach { store -> runCatching { store.edit { prefs -> prefs.clear() } } }
         runCatching { traktOutboxProvider.get().clearAll() }
         runCatching { pluginDataStoreProvider.get().clearAll() }
+        com.arflix.tv.core.plugin.ExtensionRuntimeStats.clear()
         runCatching { launcherContinueWatchingProvider.get().clearPublishedPrograms() }
         // Deleting the Telegram files and the HTTP cache walks large directories: keep it off the
         // main thread, where sign-out is started, and finish it before the app restarts.

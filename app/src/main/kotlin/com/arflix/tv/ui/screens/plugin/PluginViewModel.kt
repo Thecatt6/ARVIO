@@ -7,11 +7,12 @@ import android.net.Uri
 import android.provider.OpenableColumns
 import com.arflix.tv.core.plugin.LocalPluginPackage
 import com.arflix.tv.core.plugin.GitHubExtensionRelease
+import com.arflix.tv.core.plugin.ExtensionLibraryRepository
 import com.arflix.tv.core.plugin.ExtensionLibrarySync
+import com.arflix.tv.core.plugin.ExtensionSettingsBackup
 import com.arflix.tv.core.plugin.LocalExtensionHealth
 import com.arflix.tv.domain.model.canUseGitHubRelease
 import com.arflix.tv.data.repository.AuthRepository
-import com.arflix.tv.util.Constants
 import com.arflix.tv.core.plugin.PluginSettingsSchema
 import com.arflix.tv.core.plugin.PluginSettingField
 import com.arflix.tv.data.local.PluginDataStore
@@ -43,6 +44,7 @@ class PluginViewModel @Inject constructor(
     private val pluginManager: PluginManager,
     private val pluginDataStore: PluginDataStore,
     private val authRepository: AuthRepository,
+    private val extensionLibrary: ExtensionLibraryRepository,
     @ApplicationContext private val context: Context
 ) : ViewModel() {
 
@@ -130,18 +132,53 @@ class PluginViewModel @Inject constructor(
     private val _catalog = MutableStateFlow<ExtensionCatalogState?>(null)
     internal val catalog = _catalog.asStateFlow()
 
-    private var cloudGeneration = 0
+    private var libraryAutoOwner: String? = null
+    private val _settings = MutableStateFlow<AddonSettingsEditor?>(null)
+    internal val settings: StateFlow<AddonSettingsEditor?> = _settings.asStateFlow()
+    private var settingsGeneration = 0
+
+
+    private fun decorateLibrary(state: ExtensionCatalogState): ExtensionCatalogState {
+        val owner = authRepository.getCurrentUserId()
+        val snapshot = extensionLibrary.snapshot.value.takeIf { owner != null && it.owner == owner }
+        return state.copy(
+            cloudIds = snapshot?.ids,
+            cloudBusy = snapshot?.syncing == true,
+            cloudError = if (snapshot?.failed == true) R.string.plugin_library_sync_failed else null,
+            cloudLastSuccess = snapshot?.lastSuccess,
+            cloudAutoEnabled = owner != null && libraryAutoOwner == owner,
+            cloudCanSync = owner != null && extensionLibrary.available
+        )
+    }
 
     init {
         viewModelScope.launch {
-            var owner = authRepository.getCurrentUserId()
-            authRepository.authState.collect {
-                val current = authRepository.getCurrentUserId()
-                if (owner != current) {
-                    owner = current
-                    cloudGeneration++
-                    _catalog.update { state -> state?.copy(cloudIds = null, cloudBusy = false, cloudError = null) }
+            var lastOwner = authRepository.getCurrentUserId()
+            combine(authRepository.authState, pluginDataStore.extensionLibraryOwner, extensionLibrary.snapshot) {
+                _, autoOwner, _ -> autoOwner
+            }.collect { autoOwner ->
+                val owner = authRepository.getCurrentUserId()
+                if (owner != lastOwner) {
+                    lastOwner = owner
+                    settingsGeneration++
+                    _settings.value = null
                 }
+                libraryAutoOwner = autoOwner
+                _catalog.update { it?.let(::decorateLibrary) }
+            }
+        }
+    }
+
+    internal fun toggleAutomaticLibrary() {
+        val state = _catalog.value ?: return
+        val owner = authRepository.getCurrentUserId() ?: return
+        if (!state.cloudCanSync) return
+        viewModelScope.launch {
+            try {
+                extensionLibrary.setAutomatic(owner, !state.cloudAutoEnabled)
+            } catch (e: Exception) {
+                if (e is kotlinx.coroutines.CancellationException) throw e
+                _catalog.update { it?.copy(cloudError = R.string.plugin_library_sync_failed) }
             }
         }
     }
@@ -151,37 +188,11 @@ class PluginViewModel @Inject constructor(
         val state = _catalog.value ?: return
         if (state.loading || state.installing != null || state.cloudBusy || state.healthBusy || state.entries.isEmpty()) return
         val owner = authRepository.getCurrentUserId()
-        if (owner == null || Constants.USE_NETLIFY_CLOUD_SYNC) {
+        if (owner == null || !extensionLibrary.available) {
             _catalog.value = state.copy(cloudError = R.string.plugin_library_sign_in)
             return
         }
-        val generation = catalogGeneration
-        val cloudRequest = ++cloudGeneration
-        _catalog.value = state.copy(cloudBusy = true, cloudError = null)
-        viewModelScope.launch {
-            try {
-                val local = ExtensionLibrarySync.installedIds(state.entries, pluginDataStore.repositories.first())
-                val cloud = ExtensionLibrarySync.readCloudIds(authRepository.pullAccountSyncItems(
-                    scope = ExtensionLibrarySync.SCOPE, profileId = ExtensionLibrarySync.PROFILE,
-                    limit = 5000, expectedUserId = owner
-                ).getOrThrow())
-                require(authRepository.getCurrentUserId() == owner && cloudRequest == cloudGeneration)
-                if ((local - cloud).isNotEmpty()) {
-                    val response = authRepository.pushAccountSyncItems(
-                        ExtensionLibrarySync.newBookmarks(local, cloud), expectedUserId = owner
-                    ).getOrThrow()
-                    require(org.json.JSONObject(response).optInt("updated_count", -1) == (local - cloud).size)
-                }
-                if (generation == catalogGeneration && cloudRequest == cloudGeneration && authRepository.getCurrentUserId() == owner) {
-                    _catalog.update { it?.copy(cloudBusy = false, cloudIds = local + cloud) }
-                }
-            } catch (e: Exception) {
-                if (e is kotlinx.coroutines.CancellationException) throw e
-                if (generation == catalogGeneration && cloudRequest == cloudGeneration && authRepository.getCurrentUserId() == owner) {
-                    _catalog.update { it?.copy(cloudBusy = false, cloudError = R.string.plugin_library_sync_failed) }
-                }
-            }
-        }
+        viewModelScope.launch { extensionLibrary.sync(owner, state.entries) }
     }
 
     internal fun checkCatalogFiles() {
@@ -227,21 +238,21 @@ class PluginViewModel @Inject constructor(
     }
 
     internal fun openCatalog() {
-        if (!supportsLocalImport || _catalog.value?.installing != null || _catalog.value?.loading == true || _catalog.value?.cloudBusy == true || _catalog.value?.healthBusy == true) return
+        if (!supportsLocalImport || _catalog.value?.installing != null || _catalog.value?.loading == true || _catalog.value?.healthBusy == true) return
         val generation = ++catalogGeneration
-        _catalog.value = ExtensionCatalogState(loading = true)
+        _catalog.value = decorateLibrary(ExtensionCatalogState(loading = true))
         viewModelScope.launch {
             val result = pluginManager.listGitHubExtensions()
             if (generation != catalogGeneration || _catalog.value == null) return@launch
             _catalog.value = result.fold(
-                onSuccess = { ExtensionCatalogState(entries = it) },
-                onFailure = { ExtensionCatalogState(error = R.string.plugin_catalog_load_failed) }
+                onSuccess = { decorateLibrary(ExtensionCatalogState(entries = it)) },
+                onFailure = { decorateLibrary(ExtensionCatalogState(error = R.string.plugin_catalog_load_failed)) }
             )
         }
     }
 
     internal fun dismissCatalog() {
-        if (_catalog.value?.installing == null && _catalog.value?.cloudBusy != true && _catalog.value?.healthBusy != true) {
+        if (_catalog.value?.installing == null && _catalog.value?.healthBusy != true) {
             catalogGeneration++
             _catalog.value = null
         }
@@ -249,7 +260,7 @@ class PluginViewModel @Inject constructor(
 
     internal fun installCatalogEntry(entry: GitHubExtensionRelease.Entry) {
         val state = _catalog.value ?: return
-        if (state.installing != null || state.loading || state.cloudBusy || state.healthBusy || entry !in state.entries) return
+        if (state.installing != null || state.loading || state.healthBusy || entry !in state.entries) return
         _catalog.value = state.copy(installing = entry.id, error = null, installed = null, health = state.health - entry.id)
         viewModelScope.launch {
             val result = pluginManager.installGitHubExtension(entry)
@@ -296,9 +307,6 @@ class PluginViewModel @Inject constructor(
         }
     }
 
-    private val _settings = MutableStateFlow<AddonSettingsEditor?>(null)
-    internal val settings: StateFlow<AddonSettingsEditor?> = _settings.asStateFlow()
-    private var settingsGeneration = 0
 
     internal fun openSettings(scraper: ScraperInfo) {
         if (!supportsLocalImport || scraper.type != RepositoryType.JS_PLUGIN) return
@@ -306,13 +314,17 @@ class PluginViewModel @Inject constructor(
         _settings.value = AddonSettingsEditor(scraper.id, scraper.name, loading = true)
         viewModelScope.launch {
             try {
-                val (fields, saved) = withContext(Dispatchers.IO) {
+                val (fields, saved, releaseId) = withContext(Dispatchers.IO) {
                     val code = pluginDataStore.getScraperCode(scraper.id) ?: error("Missing plugin code")
-                    PluginSettingsSchema.read(code) to pluginDataStore.getScraperSettings(scraper.id)
+                    val repo = pluginDataStore.repositories.first().singleOrNull { it.id == scraper.repositoryId }
+                    val linkedId = repo?.takeIf { scraper.id == "${it.id}:provider" }?.let {
+                        ExtensionLibrarySync.linkedIds(listOf(it)).singleOrNull()
+                    }
+                    Triple(PluginSettingsSchema.read(code), pluginDataStore.getScraperSettings(scraper.id), linkedId)
                 }
                 if (generation == settingsGeneration) {
                     _settings.value = AddonSettingsEditor(scraper.id, scraper.name, fields,
-                        fields.associate { it.key to it.draft(saved[it.key]) })
+                        fields.associate { it.key to it.draft(saved[it.key]) }, cloudReleaseId = releaseId)
                 }
             } catch (e: Exception) {
                 if (e is kotlinx.coroutines.CancellationException) throw e
@@ -340,6 +352,60 @@ class PluginViewModel @Inject constructor(
             if (editor == null || editor.saving) editor
             else editor.copy(drafts = editor.fields.associate { it.key to it.defaultValue },
                 error = null, fieldError = null)
+        }
+    }
+
+    internal fun backupAddonSettings(restore: Boolean) {
+        val editor = _settings.value ?: return
+        val releaseId = editor.cloudReleaseId ?: return
+        if (editor.loading || editor.saving || editor.fields.none { it.cloudBackup }) return
+        val owner = authRepository.getCurrentUserId()
+        if (owner == null || !extensionLibrary.available) {
+            _settings.value = editor.copy(error = PluginMessage(R.string.plugin_library_sign_in))
+            return
+        }
+        val generation = settingsGeneration
+        _settings.value = editor.copy(saving = true, error = null, cloudNotice = null)
+        viewModelScope.launch {
+            try {
+                val restored = withContext(Dispatchers.IO) {
+                    val installed = pluginDataStore.scrapers.first().singleOrNull { it.id == editor.scraperId }
+                        ?: error("Addon removed")
+                    val repo = pluginDataStore.repositories.first().singleOrNull { it.id == installed.repositoryId }
+                        ?: error("Repository removed")
+                    require(ExtensionLibrarySync.linkedIds(listOf(repo)) == setOf(releaseId) &&
+                        installed.id == "${repo.id}:provider")
+                    val fields = PluginSettingsSchema.read(pluginDataStore.getScraperCode(installed.id) ?: error("Missing code"))
+                    require(fields == editor.fields && authRepository.getCurrentUserId() == owner)
+                    if (restore) {
+                        val response = authRepository.pullAccountSyncItems(
+                            scope = ExtensionSettingsBackup.SCOPE, profileId = ExtensionLibrarySync.PROFILE,
+                            limit = 5000, expectedUserId = owner
+                        ).getOrThrow()
+                        ExtensionSettingsBackup.restore(releaseId, fields, response)
+                    } else {
+                        val response = authRepository.pushAccountSyncItems(
+                            ExtensionSettingsBackup.backup(releaseId, fields, editor.drafts), expectedUserId = owner
+                        ).getOrThrow()
+                        require(org.json.JSONObject(response).optInt("updated_count", -1) == 1)
+                        emptyMap()
+                    }
+                }
+                require(authRepository.getCurrentUserId() == owner)
+                if (generation == settingsGeneration) _settings.update { it?.copy(
+                    saving = false, drafts = it.drafts + restored,
+                    cloudNotice = when {
+                        !restore -> R.string.plugin_settings_cloud_saved
+                        restored.isEmpty() -> R.string.plugin_settings_cloud_empty
+                        else -> R.string.plugin_settings_cloud_restored
+                    }
+                ) }
+            } catch (e: Exception) {
+                if (e is kotlinx.coroutines.CancellationException) throw e
+                if (generation == settingsGeneration) _settings.update {
+                    it?.copy(saving = false, error = PluginMessage(R.string.plugin_settings_cloud_error))
+                }
+            }
         }
     }
 

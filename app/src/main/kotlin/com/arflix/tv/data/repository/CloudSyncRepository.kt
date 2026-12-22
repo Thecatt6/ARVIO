@@ -630,7 +630,8 @@ class CloudSyncRepository @Inject constructor(
         "dnsProvider", "subtitleAiEnabled", "subtitleAiAutoSelect", "subtitleAiFindBestMatch",
         "subtitlePreloadEnabled", "dolbyVisionCompatEnabled", "subtitleAiApiKey",
         "subtitleAiModel", "subtitleRemoveHearingImpaired", "telegramSearchOnClickOnly",
-        "subtitleHearingSyncV2", "liveAiSubsEnabled", "liveAiSubsAutoStart"
+        "subtitleHearingSyncV2", "liveAiSubsEnabled", "liveAiSubsAutoStart",
+        "pluginGroupStreamsByRepository"
     )
     // Per-profile fields excluded from the generic merge (handled by their own logic / not values).
     private val profileMergeExclude = setOf("defaultSubtitle", "subtitleSettingsUpdatedAt")
@@ -1159,6 +1160,9 @@ class CloudSyncRepository @Inject constructor(
             root.put("pluginRepositories", JSONArray(gson.toJson(pluginRepos)))
             root.put("pluginScrapers", JSONArray(gson.toJson(pluginScrapers)))
             root.put("pluginsEnabled", pluginsEnabled)
+            if (com.arflix.tv.BuildConfig.FEATURE_PLUGINS_ENABLED) {
+                root.put("pluginGroupStreamsByRepository", pluginDataStore.groupStreamsByRepository.first())
+            }
         } catch (e: Exception) {
             if (e is kotlinx.coroutines.CancellationException) throw e
         }
@@ -2401,6 +2405,9 @@ class CloudSyncRepository @Inject constructor(
                 if (scrapers.isNotEmpty()) pluginDataStore.saveScrapers(scrapers, preserveLocal = true)
             }
             if (root.has("pluginsEnabled")) pluginDataStore.setPluginsEnabled(root.optBoolean("pluginsEnabled", false))
+            if (com.arflix.tv.BuildConfig.FEATURE_PLUGINS_ENABLED && root.opt("pluginGroupStreamsByRepository") is Boolean) {
+                pluginDataStore.setGroupStreamsByRepository(root.getBoolean("pluginGroupStreamsByRepository"))
+            }
         } catch (e: Exception) {
             if (e is kotlinx.coroutines.CancellationException) throw e
             AppLogger.recordException(e, mapOf("error_area" to "CloudSync", "cloud_flow" to "apply_plugins"))

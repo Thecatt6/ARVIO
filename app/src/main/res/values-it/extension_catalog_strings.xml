@@ -29,4 +29,10 @@
     <string name="plugin_health_damaged">File danneggiato</string>
     <string name="plugin_health_unknown">Non verificabile</string>
     <string name="plugin_health_error">Impossibile controllare i file installati.</string>
+    <string name="plugin_library_auto_title">Sincronizzazione automatica libreria</string>
+    <string name="plugin_library_auto_hint">Sincronizza dopo le modifiche e ogni 30 minuti mentre l’app è in esecuzione. Non installa automaticamente le estensioni.</string>
+    <string name="plugin_library_last_sync">Ultima sincronizzazione: %1$s</string>
+    <string name="plugin_stats_reset">Azzera statistiche sessione</string>
+    <string name="plugin_stats_hint">Diagnostica locale: zero risultati può essere normale; non vengono salvati contenuti o link.</string>
+    <string name="plugin_stats_summary">%1$d richieste · %2$d con risultati · %3$d vuote/errore · media %4$d ms</string>
 </resources>

@@ -29,4 +29,10 @@
     <string name="plugin_health_damaged">File damaged</string>
     <string name="plugin_health_unknown">Cannot verify</string>
     <string name="plugin_health_error">Could not check installed files.</string>
+    <string name="plugin_library_auto_title">Automatic library sync</string>
+    <string name="plugin_library_auto_hint">Sync after changes and every 30 minutes while the app runs. Never installs extensions automatically.</string>
+    <string name="plugin_library_last_sync">Last sync: %1$s</string>
+    <string name="plugin_stats_reset">Reset session statistics</string>
+    <string name="plugin_stats_hint">Local diagnostics only: empty results can be normal; no content or links are stored.</string>
+    <string name="plugin_stats_summary">%1$d requests · %2$d with results · %3$d empty/error · average %4$d ms</string>
 </resources>
