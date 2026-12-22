@@ -1397,6 +1397,7 @@ fun ArvioMobilePlayer(
             visible = showSourcesDrawer,
             streams = uiState.streams,
             selectedStream = uiState.selectedStream,
+            isSearching = uiState.isLoadingStreams || uiState.sourceSearchActive,
             onSelectSource = onSelectSource,
             onClose = { showSourcesDrawer = false }
         )

@@ -1298,6 +1298,12 @@ private data class SourceBadge(
 
 
 private object StreamRegexes {
+    val EIGHT_K = Regex("""(?<![A-Za-z0-9])8K(?![A-Za-z0-9])""", RegexOption.IGNORE_CASE)
+    val FOUR_K = Regex("""(?<![A-Za-z0-9])4K(?![A-Za-z0-9])""", RegexOption.IGNORE_CASE)
+    val UHD = Regex("""(?<![A-Za-z0-9])UHD(?![A-Za-z0-9])""", RegexOption.IGNORE_CASE)
+    val TWO_K = Regex("""(?<![A-Za-z0-9])2K(?![A-Za-z0-9])""", RegexOption.IGNORE_CASE)
+    val QHD = Regex("""(?<![A-Za-z0-9])QHD(?![A-Za-z0-9])""", RegexOption.IGNORE_CASE)
+    val FHD = Regex("""(?<![A-Za-z0-9])FHD(?![A-Za-z0-9])""", RegexOption.IGNORE_CASE)
     val AV1 = Regex("""\bAV1\b""", RegexOption.IGNORE_CASE)
     val HEVC = Regex("""\b(HEVC|X265|H265)\b""", RegexOption.IGNORE_CASE)
     val H264 = Regex("""\b(H264|X264|AVC)\b""", RegexOption.IGNORE_CASE)
@@ -1546,22 +1552,32 @@ private fun presentSource(
     }
 
     val resolutionLabel = when {
-        searchBlob.contains("2160p", true) || searchBlob.contains("4K", true) -> "4K"
-        searchBlob.contains("1080p", true) -> "1080p"
-        searchBlob.contains("720p", true) -> "720p"
+        searchBlob.contains("4320p", true) || StreamRegexes.EIGHT_K.containsMatchIn(searchBlob) -> "8K"
+        searchBlob.contains("2160p", true) || StreamRegexes.FOUR_K.containsMatchIn(searchBlob) || StreamRegexes.UHD.containsMatchIn(searchBlob) -> "4K"
+        searchBlob.contains("1440p", true) || StreamRegexes.TWO_K.containsMatchIn(searchBlob) || StreamRegexes.QHD.containsMatchIn(searchBlob) -> "1440p"
+        searchBlob.contains("1080p", true) || searchBlob.contains("1080i", true) || StreamRegexes.FHD.containsMatchIn(searchBlob) -> "1080p"
+        searchBlob.contains("720p", true) || searchBlob.contains("720i", true) -> "720p"
+        searchBlob.contains("576p", true) || searchBlob.contains("480p", true) -> "480p"
+        searchBlob.contains("360p", true) -> "360p"
+        searchBlob.contains("240p", true) -> "240p"
         StreamRegexes.CAM.containsMatchIn(searchBlob) -> "CAM"
         else -> stream.quality.split(" ").firstOrNull()?.take(8) ?: "SD"
     }
     val resolutionScore = when (resolutionLabel) {
-        "4K" -> 4
-        "1080p" -> 3
-        "720p" -> 2
+        "8K" -> 9
+        "4K" -> 8
+        "1440p" -> 7
+        "1080p" -> 6
+        "720p" -> 5
+        "480p" -> 4
+        "360p" -> 3
+        "240p" -> 2
         "CAM" -> 0
         else -> 1
     }
     val qualityColor = when (resolutionLabel) {
-        "4K" -> AccentGold
-        "1080p" -> AccentBlue
+        "8K", "4K" -> AccentGold
+        "1440p", "1080p" -> AccentBlue
         "720p" -> FormatCyan
         "CAM" -> ErrorRed
         else -> TextSecondary

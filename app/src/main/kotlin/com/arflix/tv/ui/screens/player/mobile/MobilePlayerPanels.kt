@@ -44,6 +44,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -301,7 +302,8 @@ fun MobileSourcesDrawer(
     selectedStream: StreamSource?,
     onSelectSource: (StreamSource) -> Unit,
     onClose: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    isSearching: Boolean = false
 ) {
     AnimatedVisibility(
         visible = visible,
@@ -341,11 +343,23 @@ fun MobileSourcesDrawer(
                         fontSize = 15.sp,
                         fontWeight = FontWeight.Bold
                     )
-                    MobileIconButton(
-                        icon = Icons.Default.Close,
-                        contentDescription = stringResource(R.string.close),
-                        onClick = onClose
-                    )
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (isSearching) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                strokeWidth = 2.dp,
+                                color = MobilePlayerTokens.InkSecondary
+                            )
+                        }
+                        MobileIconButton(
+                            icon = Icons.Default.Close,
+                            contentDescription = stringResource(R.string.close),
+                            onClick = onClose
+                        )
+                    }
                 }
 
                 val effectiveStreams = remember(streams, selectedStream) {
@@ -400,8 +414,14 @@ private fun SourceRow(
     onClick: () -> Unit
 ) {
     val qualityLabel = stream.quality.ifBlank { stream.source.ifBlank { stringResource(R.string.mplayer_source) } }
+    val sourceLabel = stream.source.takeIf {
+        it.isNotBlank() &&
+            !it.equals(qualityLabel, ignoreCase = true) &&
+            !it.equals(stream.addonName, ignoreCase = true)
+    }
     val metaLabel = listOfNotNull(
         stream.addonName.takeIf { it.isNotBlank() },
+        sourceLabel,
         stream.size.takeIf { it.isNotBlank() } ?: stream.sizeBytes?.let { formatBytes(it) }
     ).joinToString(" — ")
 

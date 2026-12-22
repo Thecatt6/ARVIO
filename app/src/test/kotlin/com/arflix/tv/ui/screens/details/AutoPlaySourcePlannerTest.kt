@@ -198,4 +198,91 @@ class AutoPlaySourcePlannerTest {
         assertEquals(cached, bestAutoPlayStream(listOf(uncached, cached), minQualityScore = 0))
         assertEquals(listOf(cached), eligiblePlayerAutoplayStreams(listOf(uncached, cached), minimumQuality = 0))
     }
+
+    @Test
+    fun `quality rank orders plugin resolutions and reads rawLabel and underscore tokens`() {
+        val auto = stream(source = "Auto stream", quality = "Auto", size = "")
+        val s240 = stream(source = "Movie 240p", quality = "240p", size = "")
+        val s360 = stream(source = "Movie 360p", quality = "360p", size = "")
+        val s480 = stream(source = "Movie 480p", quality = "480p", size = "")
+        val s720 = stream(source = "Movie 720p", quality = "720p", size = "")
+        val s1080 = stream(source = "Movie_FHD_WEB", quality = "Auto", size = "")
+        val s1440 = stream(source = "Movie_1440p_WEB", quality = "1440p", size = "")
+        val s4kRaw = stream(source = "Generic provider", quality = "Auto", size = "").copy(
+            rawLabel = "Plugin Movie_4K_HDR"
+        )
+        val s8k = stream(source = "Movie 4320p", quality = "8K", size = "")
+
+        assertEquals(QUALITY_RANK_UNKNOWN, qualityRankForAutoPlay(auto))
+        assertEquals(QUALITY_RANK_240P, qualityRankForAutoPlay(s240))
+        assertEquals(QUALITY_RANK_360P, qualityRankForAutoPlay(s360))
+        assertEquals(QUALITY_RANK_480P, qualityRankForAutoPlay(s480))
+        assertEquals(QUALITY_RANK_720P, qualityRankForAutoPlay(s720))
+        assertEquals(QUALITY_RANK_1080P, qualityRankForAutoPlay(s1080))
+        assertEquals(QUALITY_RANK_1440P, qualityRankForAutoPlay(s1440))
+        assertEquals(QUALITY_RANK_4K, qualityRankForAutoPlay(s4kRaw))
+        assertEquals(QUALITY_RANK_8K, qualityRankForAutoPlay(s8k))
+
+        assertEquals(s1440, bestAutoPlayStream(listOf(s1080, s1440, s720), minQualityScore = 0))
+        assertEquals(s4kRaw, bestAutoPlayStream(listOf(s1080, s1440, s4kRaw), minQualityScore = 0))
+        assertEquals(s8k, bestAutoPlayStream(listOf(s4kRaw, s8k), minQualityScore = 0))
+        assertEquals(s360, bestAutoPlayStream(listOf(auto, s240, s360), minQualityScore = 0))
+    }
+
+    @Test
+    fun `matchesAutoplayLimits enforces cap against 1440p streams`() {
+        val s1440 = stream(source = "Movie QHD", quality = "1440p", size = "6 GB")
+        val cap1080 = com.arflix.tv.data.model.AutoplayLimits(maximumQuality = "1080p")
+        val cap4k = com.arflix.tv.data.model.AutoplayLimits(maximumQuality = "4K")
+
+        assertFalse(matchesAutoplayLimits(s1440, minimumQuality = 0, limits = cap1080))
+        assertTrue(matchesAutoplayLimits(s1440, minimumQuality = 3, limits = cap4k))
+    }
+
+    @Test
+    fun `player autoplay waits for higher quality up to 8s and settles briefly after 4k`() {
+        val s1080 = stream(source = "Movie 1080p", quality = "1080p", size = "4 GB")
+        val s4k = stream(source = "Movie 2160p", quality = "4K", size = "20 GB")
+
+        assertEquals(
+            PLAYER_AUTOPLAY_MAX_WAIT_MS - 1_500L,
+            remainingAutoplayWaitMs(searchActive = true, selectedStream = s1080, elapsedMs = 1_500L)
+        )
+        assertTrue(
+            shouldWaitForHighestQualityAutoPlay(searchActive = true, selectedStream = s1080, elapsedMs = 7_999L)
+        )
+        assertFalse(
+            shouldWaitForHighestQualityAutoPlay(searchActive = true, selectedStream = s1080, elapsedMs = PLAYER_AUTOPLAY_MAX_WAIT_MS)
+        )
+        assertEquals(
+            PLAYER_AUTOPLAY_TOP_TIER_SETTLE_MS,
+            remainingAutoplayWaitMs(
+                searchActive = true,
+                selectedStream = s4k,
+                elapsedMs = 2_000L,
+                topTierFirstSeenElapsedMs = 2_000L
+            )
+        )
+        assertEquals(
+            0L,
+            remainingAutoplayWaitMs(
+                searchActive = true,
+                selectedStream = s4k,
+                elapsedMs = 2_000L + PLAYER_AUTOPLAY_TOP_TIER_SETTLE_MS,
+                topTierFirstSeenElapsedMs = 2_000L
+            )
+        )
+        assertEquals(
+            500L,
+            remainingAutoplayWaitMs(
+                searchActive = true,
+                selectedStream = s4k,
+                elapsedMs = PLAYER_AUTOPLAY_MAX_WAIT_MS - 500L,
+                topTierFirstSeenElapsedMs = PLAYER_AUTOPLAY_MAX_WAIT_MS - 500L
+            )
+        )
+        assertFalse(
+            shouldWaitForHighestQualityAutoPlay(searchActive = false, selectedStream = s1080, elapsedMs = 100L)
+        )
+    }
 }

@@ -5791,6 +5791,7 @@ private fun PlayerScreenContent(args: PlayerScreenArgs, viewModel: PlayerViewMod
                 selectedStream = uiState.selectedStream,
                 recentSource = uiState.recentSource,
                 isLoading = uiState.isLoadingStreams,
+                pluginScrapersLoading = uiState.sourceSearchActive,
                 hasStreamingAddons = !uiState.isSetupError,
                 addonOrderedIds = uiState.addonOrderedIds,
                 title = uiState.title,

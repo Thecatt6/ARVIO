@@ -46,8 +46,10 @@ import com.arflix.tv.data.repository.toStreamSource
 import com.arflix.tv.core.plugin.PluginManager
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.withTimeoutOrNull
+import com.arflix.tv.ui.screens.details.QUALITY_RANK_4K
 import com.arflix.tv.ui.screens.details.minQualityThreshold
-import com.arflix.tv.ui.screens.details.qualityScoreForAutoPlay
+import com.arflix.tv.ui.screens.details.qualityRankForAutoPlay
+import com.arflix.tv.ui.screens.details.remainingAutoplayWaitMs
 import com.arflix.tv.data.repository.isHubCloudPageUrl
 import com.arflix.tv.data.repository.providerScopedStreamIdentity
 import com.arflix.tv.data.repository.CloudSyncRepository
@@ -1102,11 +1104,17 @@ class PlayerViewModel @Inject constructor(
         cancelFindBestMatch("loadMedia (new title)")
         vodAppendJob?.cancel()
         homeServerAppendJob?.cancel()
+        autoplaySelectionJob?.cancel()
+        autoplaySelectionJob = null
         streamPrewarmJob?.cancel()
         focusedStreamPrewarmJob?.cancel()
         streamSelectionJob?.cancel()
         playbackErrorReportJob?.cancel()
         primaryStreamResolutionFinal = false
+        autoplaySelected = false
+        autoplayCollectionStartMs = 0L
+        autoplayTopTierFirstSeenElapsedMs = null
+        autoplayLatestStreams = emptyList()
         resetPlaybackClock()
         hasManualSubtitleSelection = false
         userPickedSubtitle = false
@@ -1644,6 +1652,7 @@ class PlayerViewModel @Inject constructor(
                 // Start VOD append in background - single fast attempt, no retries blocking UI
                 val searchMode = streamIntegrationRepository.getSearchMode()
                 val isSequential = searchMode == StreamSearchMode.SEQUENTIAL
+                autoplayCollectionStartMs = System.currentTimeMillis()
 
                 if (!isSequential) {
                     homeServerAppendJob?.cancel()
@@ -1929,22 +1938,13 @@ class PlayerViewModel @Inject constructor(
                     )
                 }
 
-                // Collect progressive emissions. Give cached/debrid-ready results
-                // a short grace period to avoid false low-quality picks, then
-                // force-select once quality/size looks stable.
+                // Collect progressive emissions and wait for slower addons/plugins
+                // within the autoplay window so the highest-quality source wins.
                 val hasHomeServerConnections = streamRepository.hasHomeServerConnections()
                 // An IPTV playlist or portal is a source like any other: without it
                 // in the count, a user whose only provider is IPTV was told to go
                 // install a streaming addon whenever a search came back empty.
                 val hasIptvVodProviders = streamRepository.hasIptvVodProviders()
-                val HOME_SERVER_AUTOPLAY_WAIT_MS = 850L
-                val AUTOPLAY_MAX_WINDOW_MS = 1_750L
-                val AUTOPLAY_QUALITY_WINDOW_MS = 180L
-                val collectionStartMs = System.currentTimeMillis()
-                var autoplaySelected = false
-                var autoplayDeferredJob: Job? = null
-                var lastMergedStreams: List<StreamSource> = emptyList()
-                var isFirstEmission = true
                 var sourceEmptyReported = false
 
                 var pluginSearchStarted = false
@@ -1984,8 +1984,7 @@ class PlayerViewModel @Inject constructor(
                             .distinctBy(::providerScopedStreamIdentity),
                         preferredLanguage
                     )
-                    lastMergedStreams = mergedStreams
-                    val autoplayStreams = eligiblePlayerAutoplayStreams(mergedStreams, autoPlayMinimumQuality, autoPlayLimits)
+                    autoplayLatestStreams = mergedStreams
 
                     val supplementalSourcesStillLoading =
                         homeServerAppendJob?.isActive == true || vodAppendJob?.isActive == true
@@ -2063,109 +2062,35 @@ class PlayerViewModel @Inject constructor(
                     )
                     prewarmTopStreams(mergedStreams, preferredLanguage)
 
-                    val cacheHit = isFirstEmission && progressive.isFinal && mergedStreams.isNotEmpty()
-                    isFirstEmission = false
-
-                    val elapsedMs = System.currentTimeMillis() - collectionStartMs
-                    val hasHomeServerStream = mergedStreams.any { it.addonId == HomeServerRepository.ADDON_ID }
-                    val homeServerReadyForAutoplay = !hasHomeServerConnections ||
-                        hasHomeServerStream ||
-                        elapsedMs >= HOME_SERVER_AUTOPLAY_WAIT_MS
-                    val hasCachedReadyStream = mergedStreams.any { stream ->
-                        stream.behaviorHints?.cached == true &&
-                            stream.behaviorHints.notWebReady != true &&
-                            !stream.url.isNullOrBlank()
-                    }
-                    // While the gate holds, only the recent source may start (see RecentSourceAutoplayGate).
-                    recentSourceGate.onStreams(mergedStreams)
-                    if (progressive.isFinal && !supplementalSourcesStillLoading) recentSourceGate.release()
-                    val holdForRecentSource = recentSourceGate.isHolding(recentSourceClock())
-                    val recentAutoplayStream = recentSourceGate.recentCandidate(autoplayStreams)
-                    if (!autoplaySelected && autoplayStreams.isNotEmpty() && autoplayDeferredJob == null &&
-                        !holdForRecentSource && canStartAutoplay()
-                    ) {
-                        autoplayDeferredJob = launch {
-                            delay(AUTOPLAY_QUALITY_WINDOW_MS)
-                            if (!autoplaySelected) {
-                                var snapshot = lastMergedStreams.ifEmpty { mergedStreams }
-                                if (hasHomeServerConnections &&
-                                    snapshot.none { it.addonId == HomeServerRepository.ADDON_ID }
-                                ) {
-                                    val remainingMs = HOME_SERVER_AUTOPLAY_WAIT_MS - (System.currentTimeMillis() - collectionStartMs)
-                                    if (remainingMs > 0L) delay(remainingMs)
-                                    snapshot = sortStreamsByQualityAndSize(
-                                        (_uiState.value.streams + snapshot)
-                                            .distinctBy(::providerScopedStreamIdentity),
-                                        preferredLanguage
-                                    )
-                                }
-                                if (eligiblePlayerAutoplayStreams(snapshot, autoPlayMinimumQuality, autoPlayLimits).isNotEmpty()) {
-                                    autoplaySelected = true
-                                    Log.i(
-                                        TAG,
-                                        "Autoplay selecting after quality window streams=${snapshot.size} elapsedMs=${System.currentTimeMillis() - collectionStartMs}"
-                                    )
-                                    playbackDiag(
-                                        "autoplayDeferred streams=${snapshot.size} " +
-                                            "top=${snapshot.take(5).joinToString(" | ") { streamDiag(it) }}"
-                                    )
-                                    autoplaySelectBest(snapshot, preferredLanguage)
-                                }
-                            }
-                        }
-                    }
-                    val autoplayTopStream = pickAutoplayTopStream(autoplayStreams, preferredLanguage)
-                    val hasRequestedPreferredStream = hasRequestedPreferredStream(autoplayStreams)
-                    val shouldSelectNow = !autoplaySelected && autoplayStreams.isNotEmpty() && canStartAutoplay() && homeServerReadyForAutoplay && (
-                        recentAutoplayStream != null || (
-                            !holdForRecentSource && (
-                                cacheHit ||
-                                    progressive.isFinal ||
-                                    hasCachedReadyStream ||
-                                    hasRequestedPreferredStream ||
-                                    isExcellentAutoplayCandidate(autoplayTopStream) ||
-                                    elapsedMs >= AUTOPLAY_MAX_WINDOW_MS
-                                )
-                            )
-                        )
-
-                    if (shouldSelectNow) {
-                        autoplaySelected = true
-                        autoplayDeferredJob?.cancel()
-                        autoplayDeferredJob = null
-                        Log.i(
-                            TAG,
-                            "Autoplay selecting streams=${mergedStreams.size} completed=$completed/$total final=${progressive.isFinal} cached=$hasCachedReadyStream preferred=$hasRequestedPreferredStream elapsedMs=$elapsedMs top=${autoplayTopStream?.quality}/${autoplayTopStream?.size}"
-                        )
-                        playbackDiag(
-                            "autoplayNow streams=${mergedStreams.size} completed=$completed/$total final=${progressive.isFinal} " +
-                                "cached=$hasCachedReadyStream preferred=$hasRequestedPreferredStream top=${autoplayTopStream?.let { streamDiag(it) } ?: "none"}"
-                        )
-                        autoplaySelectBest(autoplayStreams, preferredLanguage)
-                    }
+                    maybeStartOrScheduleAutoplay(
+                        streams = mergedStreams,
+                        preferredLanguage = preferredLanguage,
+                        searchActive = !progressive.isFinal || supplementalSourcesStillLoading,
+                        reason = if (progressive.isFinal) "final" else "progressive"
+                    )
                 }
 
-                // The addon search is over. Home Server / IPTV may still bring the recent source;
-                // if they don't, the gate's own timer picks once it runs out.
-                if (homeServerAppendJob?.isActive != true && vodAppendJob?.isActive != true) {
+                primaryStreamResolutionFinal = true
+                // The addon/plugin search is over. Home Server / IPTV may still bring the recent
+                // source or a higher-quality copy; if not, finish waiting or pick immediately.
+                val supplementalStillLoading =
+                    homeServerAppendJob?.isActive == true || vodAppendJob?.isActive == true
+                if (!supplementalStillLoading) {
                     recentSourceGate.release()
                 }
-                if (!autoplaySelected && lastMergedStreams.isNotEmpty()) {
-                    if (hasHomeServerConnections &&
-                        lastMergedStreams.none { it.addonId == HomeServerRepository.ADDON_ID }
-                    ) {
-                        val remainingMs = HOME_SERVER_AUTOPLAY_WAIT_MS - (System.currentTimeMillis() - collectionStartMs)
-                        if (remainingMs > 0L) delay(remainingMs)
-                        lastMergedStreams = sortStreamsByQualityAndSize(
-                            (_uiState.value.streams + lastMergedStreams)
-                                .distinctBy(::providerScopedStreamIdentity),
-                            preferredLanguage
-                        )
-                    }
-                    autoplaySelected = true
-                    autoplayDeferredJob?.cancel()
-                    autoplayDeferredJob = null
-                    autoplaySelectBest(lastMergedStreams, preferredLanguage)
+                if (!autoplaySelected && autoplayLatestStreams.isNotEmpty() && canStartAutoplay()) {
+                    val finalStreams = sortStreamsByQualityAndSize(
+                        (_uiState.value.streams + autoplayLatestStreams)
+                            .distinctBy(::providerScopedStreamIdentity),
+                        preferredLanguage
+                    )
+                    autoplayLatestStreams = finalStreams
+                    maybeStartOrScheduleAutoplay(
+                        streams = finalStreams,
+                        preferredLanguage = preferredLanguage,
+                        searchActive = supplementalStillLoading,
+                        reason = "postCollect"
+                    )
                 }
 
                 // Apply subtitle preference in background (non-blocking)
@@ -2973,16 +2898,6 @@ class PlayerViewModel @Inject constructor(
             normalized == "disable"
     }
 
-    private fun qualityScore(quality: String): Int {
-        return when {
-            quality.contains("4K", ignoreCase = true) || quality.contains("2160p", ignoreCase = true) -> 4
-            quality.contains("1080p", ignoreCase = true) -> 3
-            quality.contains("720p", ignoreCase = true) -> 2
-            quality.contains("480p", ignoreCase = true) -> 1
-            else -> 0
-        }
-    }
-
     private fun streamSearchText(stream: StreamSource): String {
         return buildString {
             append(stream.quality)
@@ -2990,6 +2905,10 @@ class PlayerViewModel @Inject constructor(
             append(stream.source)
             append(' ')
             append(stream.addonName)
+            stream.rawLabel?.let {
+                append(' ')
+                append(it)
+            }
             stream.behaviorHints?.filename?.let {
                 append(' ')
                 append(it)
@@ -3012,7 +2931,7 @@ class PlayerViewModel @Inject constructor(
         val text = streamSearchText(stream)
 
         // Autoplay intentionally prefers the highest-quality source first.
-        var score = qualityScore(stream.quality) * 1_000
+        var score = qualityRankForAutoPlay(stream) * 1_000
 
         val sizeBytes = parseSize(stream.size)
         score += when {
@@ -3248,17 +3167,117 @@ class PlayerViewModel @Inject constructor(
         }
     }
 
-    private fun autoplaySelectBest(streams: List<StreamSource>, preferredLanguage: String) {
-        if (!canStartAutoplay()) return
+    private fun currentAutoplayElapsedMs(): Long {
+        val started = autoplayCollectionStartMs
+        return if (started > 0L) (System.currentTimeMillis() - started).coerceAtLeast(0L) else 0L
+    }
+
+    private fun maybeStartOrScheduleAutoplay(
+        streams: List<StreamSource>,
+        preferredLanguage: String,
+        searchActive: Boolean,
+        reason: String
+    ): Boolean {
+        if (autoplaySelected || !canStartAutoplay()) return false
+        if (!searchActive) {
+            recentSourceGate.release()
+        }
+        if (streams.isEmpty()) return false
+        val mergedStreams = sortStreamsByQualityAndSize(
+            (_uiState.value.streams + streams).distinctBy(::providerScopedStreamIdentity),
+            preferredLanguage
+        )
+        autoplayLatestStreams = mergedStreams
+        recentSourceGate.onStreams(mergedStreams)
+        if (!searchActive) {
+            recentSourceGate.release()
+        }
+        val autoplayStreams = eligiblePlayerAutoplayStreams(mergedStreams, autoPlayMinimumQuality, autoPlayLimits)
+        if (autoplayStreams.isEmpty()) return false
+
+        val holdForRecentSource = recentSourceGate.isHolding(recentSourceClock())
+        val recentAutoplayStream = recentSourceGate.recentCandidate(autoplayStreams)
+        if (recentAutoplayStream == null && holdForRecentSource) {
+            // Keep waiting for the recently played source until its gate releases or times out.
+            return false
+        }
+
+        val elapsedMs = currentAutoplayElapsedMs()
+        val autoplayTopStream = pickAutoplayTopStream(autoplayStreams, preferredLanguage)
+        if (autoplayTopStream != null &&
+            qualityRankForAutoPlay(autoplayTopStream) >= QUALITY_RANK_4K &&
+            autoplayTopTierFirstSeenElapsedMs == null
+        ) {
+            autoplayTopTierFirstSeenElapsedMs = elapsedMs
+        }
+        val hasPreferred = hasRequestedPreferredStream(autoplayStreams)
+        val remainingMs = if (recentAutoplayStream != null || hasPreferred) {
+            0L
+        } else {
+            remainingAutoplayWaitMs(
+                searchActive = searchActive,
+                selectedStream = autoplayTopStream,
+                elapsedMs = elapsedMs,
+                topTierFirstSeenElapsedMs = autoplayTopTierFirstSeenElapsedMs
+            )
+        }
+
+        if (remainingMs <= 0L) {
+            autoplaySelectionJob?.cancel()
+            autoplaySelectionJob = null
+            Log.i(
+                TAG,
+                "Autoplay selecting reason=$reason streams=${mergedStreams.size} searchActive=$searchActive preferred=$hasPreferred elapsedMs=$elapsedMs top=${autoplayTopStream?.quality}/${autoplayTopStream?.size}"
+            )
+            playbackDiag(
+                "autoplayNow reason=$reason streams=${mergedStreams.size} searchActive=$searchActive " +
+                    "preferred=$hasPreferred top=${autoplayTopStream?.let { streamDiag(it) } ?: "none"}"
+            )
+            val started = autoplaySelectBest(autoplayStreams, preferredLanguage)
+            if (started) autoplaySelected = true
+            return started
+        }
+
+        autoplaySelectionJob?.cancel()
+        autoplaySelectionJob = viewModelScope.launch {
+            delay(remainingMs)
+            autoplaySelectionJob = null
+            if (autoplaySelected || !canStartAutoplay()) return@launch
+            if (recentSourceGate.isHolding(recentSourceClock())) return@launch
+            val snapshot = sortStreamsByQualityAndSize(
+                (_uiState.value.streams + autoplayLatestStreams)
+                    .distinctBy(::providerScopedStreamIdentity),
+                preferredLanguage
+            )
+            autoplayLatestStreams = snapshot
+            if (eligiblePlayerAutoplayStreams(snapshot, autoPlayMinimumQuality, autoPlayLimits).isNotEmpty()) {
+                Log.i(
+                    TAG,
+                    "Autoplay selecting after quality wait reason=$reason streams=${snapshot.size} elapsedMs=${currentAutoplayElapsedMs()}"
+                )
+                playbackDiag(
+                    "autoplayDeferred reason=$reason streams=${snapshot.size} " +
+                        "top=${snapshot.take(5).joinToString(" | ") { streamDiag(it) }}"
+                )
+                if (autoplaySelectBest(snapshot, preferredLanguage)) {
+                    autoplaySelected = true
+                }
+            }
+        }
+        return false
+    }
+
+    private fun autoplaySelectBest(streams: List<StreamSource>, preferredLanguage: String): Boolean {
+        if (!canStartAutoplay()) return false
         val healthyStreams = sortStreamsByQualityAndSize(
             eligiblePlayerAutoplayStreams(streams, autoPlayMinimumQuality, autoPlayLimits), preferredLanguage
         )
-        if (healthyStreams.isEmpty()) return
+        if (healthyStreams.isEmpty()) return false
         // Every autoplay entry point lands here. The source this title was last really watched
         // from beats the ranking, and while the gate holds nothing else may start.
         recentSourceGate.onStreams(streams)
         val recentCandidate = recentSourceGate.recentCandidate(healthyStreams)
-        if (recentCandidate == null && recentSourceGate.isHolding(recentSourceClock())) return
+        if (recentCandidate == null && recentSourceGate.isHolding(recentSourceClock())) return false
         val hasExplicitPreferred =
             !currentPreferredBingeGroup.isNullOrBlank() ||
                 !currentPreferredAddonId.isNullOrBlank() ||
@@ -3293,6 +3312,7 @@ class PlayerViewModel @Inject constructor(
                 "usedPreferred=${hasExplicitPreferred && (selected === preferredFromBingeGroup || selected === preferredNavigationCandidate)}"
         )
         selectStream(selected)
+        return true
     }
 
     private fun hasRequestedPreferredStream(streams: List<StreamSource>): Boolean {
@@ -3312,16 +3332,6 @@ class PlayerViewModel @Inject constructor(
                 sourceMatch &&
                 !stream.url.isNullOrBlank()
         }
-    }
-
-    private fun isExcellentAutoplayCandidate(stream: StreamSource?): Boolean {
-        stream ?: return false
-        val url = stream.url?.trim().orEmpty()
-        if (url.isBlank() || url.startsWith("magnet:", ignoreCase = true)) return false
-        if (stream.behaviorHints?.notWebReady == true) return false
-        return stream.behaviorHints?.cached == true ||
-            qualityScore(stream.quality) >= 4 ||
-            (qualityScore(stream.quality) >= 3 && parseSize(stream.size) >= 8L * 1024L * 1024L * 1024L)
     }
 
     private fun pickPreferredStream(
@@ -3347,9 +3357,9 @@ class PlayerViewModel @Inject constructor(
     ): List<StreamSource> {
         return streams.sortedWith(
             compareBy<StreamSource> { streamRepository.getPlaybackHostHealthPenalty(it) }
-                .thenBy { addonOrderIndex(it) }
-                .thenByDescending { qualityScoreForAutoPlay(it) }
+                .thenByDescending { qualityRankForAutoPlay(it) }
                 .thenByDescending { parseSize(it.size) }
+                .thenBy { addonOrderIndex(it) }
                 .thenBy { if (it.behaviorHints?.notWebReady == true) 1 else 0 }
                 .thenByDescending { playbackPriorityScore(it) }
                 .thenByDescending { if (it.behaviorHints?.cached == true) 1 else 0 }
@@ -3370,8 +3380,8 @@ class PlayerViewModel @Inject constructor(
         streams: List<StreamSource>,
         preferredLanguage: String
     ): List<StreamSource> {
-        val qualityOrder = compareByDescending<IndexedValue<StreamSource>> { parseSize(it.value.size) }
-            .thenByDescending { qualityScore(it.value.quality) }
+        val qualityOrder = compareByDescending<IndexedValue<StreamSource>> { qualityRankForAutoPlay(it.value) }
+            .thenByDescending { parseSize(it.value.size) }
             .thenByDescending { playbackPriorityScore(it.value) }
             .thenBy { streamRepository.getPlaybackHostHealthPenalty(it.value) }
             .thenBy { if (it.value.behaviorHints?.notWebReady == true) 1 else 0 }
@@ -3542,6 +3552,8 @@ class PlayerViewModel @Inject constructor(
      * Select a stream for playback
      */
     fun selectStream(stream: StreamSource, resumePositionMs: Long? = null) {
+        autoplaySelectionJob?.cancel()
+        autoplaySelectionJob = null
         subtitleMenuCandidates.entries.removeAll { it.value.isEmbedded }
         streamSelectionJob?.cancel()
         playbackErrorReportJob?.cancel()
@@ -8598,7 +8610,12 @@ class PlayerViewModel @Inject constructor(
             if (canStartAutoplay()) {
                 val streams = _uiState.value.streams
                 playbackDiag("autoplayRecentWaitExpired streams=${streams.size}")
-                autoplaySelectBest(streams, _uiState.value.preferredAudioLanguage.ifBlank { "en" })
+                maybeStartOrScheduleAutoplay(
+                    streams = streams,
+                    preferredLanguage = _uiState.value.preferredAudioLanguage.ifBlank { "en" },
+                    searchActive = sourceLookupStillActive(),
+                    reason = "recentWaitExpired"
+                )
             }
         }
     }
@@ -9022,6 +9039,11 @@ class PlayerViewModel @Inject constructor(
     private var iptvRecheckAfterBusy = false
     private var playbackErrorReportJob: Job? = null
     private var primaryStreamResolutionFinal: Boolean = false
+    private var autoplaySelected: Boolean = false
+    private var autoplaySelectionJob: Job? = null
+    private var autoplayCollectionStartMs: Long = 0L
+    private var autoplayTopTierFirstSeenElapsedMs: Long? = null
+    private var autoplayLatestStreams: List<StreamSource> = emptyList()
     private var lastTopPrewarmKey: String = ""
 
     private fun canStartAutoplay(): Boolean = _uiState.value.selectedStream == null &&
@@ -9038,16 +9060,31 @@ class PlayerViewModel @Inject constructor(
     private fun finishSupplementalSourceLookupIfReady(currentJob: Job?, errorMessage: PlayerMessage) {
         val state = _uiState.value
         val stillActive = sourceLookupStillActive(currentJob)
+        if (!stillActive) {
+            recentSourceGate.release()
+        }
         if (state.streams.isNotEmpty() || !state.selectedStreamUrl.isNullOrBlank()) {
+            val canAutoplay = canStartAutoplay()
+            val hasEligible = eligiblePlayerAutoplayStreams(
+                state.streams, autoPlayMinimumQuality, autoPlayLimits
+            ).isNotEmpty()
+            if (!stillActive && canAutoplay && hasEligible) {
+                val started = maybeStartOrScheduleAutoplay(
+                    streams = state.streams,
+                    preferredLanguage = state.preferredAudioLanguage.ifBlank { "en" },
+                    searchActive = false,
+                    reason = "supplementalFinished"
+                )
+                if (started) return
+            }
             _uiState.value = state.copy(
                 isLoading = state.isLoading && streamSelectionJob?.isActive == true,
-                isLoadingStreams = false,
+                isLoadingStreams = stillActive && canAutoplay && !hasEligible,
                 sourceSearchActive = stillActive,
                 streamProgress = null,
                 streamLoadPhase = null,
-                error = if (!stillActive && canStartAutoplay() &&
-                    eligiblePlayerAutoplayStreams(state.streams, autoPlayMinimumQuality, autoPlayLimits).isEmpty()
-                ) PlayerMessage.Res(R.string.stream_no_sources_match) else state.error
+                error = if (!stillActive && canAutoplay && !hasEligible)
+                    PlayerMessage.Res(R.string.stream_no_sources_match) else state.error
             )
             return
         }
@@ -9111,21 +9148,30 @@ class PlayerViewModel @Inject constructor(
             .distinctBy { providerScopedStreamIdentity(it) to playbackRequestIdentity(it) }
         val preferredLanguage = _uiState.value.preferredAudioLanguage.ifBlank { "en" }
         val sortedStreams = sortStreamsByQualityAndSize(updated, preferredLanguage)
-        val shouldAutoplayHomeServer = _uiState.value.selectedStreamUrl.isNullOrBlank()
         val currentJob = currentCoroutineContext()[Job]
+        val stillActive = sourceLookupStillActive(currentJob)
+        val canAutoplay = canStartAutoplay()
+        val hasEligible = eligiblePlayerAutoplayStreams(sortedStreams, autoPlayMinimumQuality, autoPlayLimits).isNotEmpty()
         _uiState.value = _uiState.value.copy(
             streams = sortedStreams,
-            isLoadingStreams = false,
-            sourceSearchActive = sourceLookupStillActive(currentJob),
-            error = _uiState.value.error.takeUnless { canStartAutoplay() },
+            isLoadingStreams = stillActive && canAutoplay && !hasEligible,
+            sourceSearchActive = stillActive,
+            error = _uiState.value.error.takeUnless { canAutoplay },
             isSetupError = false,
             streamProgress = null,
             streamLoadPhase = null
         )
         prewarmTopStreams(sortedStreams, preferredLanguage)
-        if (shouldAutoplayHomeServer) {
-            autoplaySelectBest(sortedStreams, preferredLanguage)
-            finishSupplementalSourceLookupIfReady(currentJob, PlayerMessage.Res(R.string.player_error_no_streams_media_servers))
+        if (canAutoplay) {
+            val started = maybeStartOrScheduleAutoplay(
+                streams = sortedStreams,
+                preferredLanguage = preferredLanguage,
+                searchActive = stillActive,
+                reason = "homeServer"
+            )
+            if (!started) {
+                finishSupplementalSourceLookupIfReady(currentJob, PlayerMessage.Res(R.string.player_error_no_streams_media_servers))
+            }
         }
     }
 
@@ -9180,21 +9226,30 @@ class PlayerViewModel @Inject constructor(
             .distinctBy { providerScopedStreamIdentity(it) to playbackRequestIdentity(it) }
         val preferredLanguage = _uiState.value.preferredAudioLanguage.ifBlank { "en" }
         val sortedStreams = sortStreamsByQualityAndSize(updated, preferredLanguage)
-        val shouldAutoplayVod = _uiState.value.selectedStreamUrl.isNullOrBlank()
         val currentJob = currentCoroutineContext()[Job]
+        val stillActive = sourceLookupStillActive(currentJob)
+        val canAutoplay = canStartAutoplay()
+        val hasEligible = eligiblePlayerAutoplayStreams(sortedStreams, autoPlayMinimumQuality, autoPlayLimits).isNotEmpty()
         _uiState.value = _uiState.value.copy(
             streams = sortedStreams,
-            isLoadingStreams = false,
-            sourceSearchActive = sourceLookupStillActive(currentJob),
-            error = _uiState.value.error.takeUnless { canStartAutoplay() },
+            isLoadingStreams = stillActive && canAutoplay && !hasEligible,
+            sourceSearchActive = stillActive,
+            error = _uiState.value.error.takeUnless { canAutoplay },
             isSetupError = false,
             streamProgress = null,
             streamLoadPhase = null
         )
         prewarmTopStreams(sortedStreams, preferredLanguage)
-        if (shouldAutoplayVod) {
-            autoplaySelectBest(sortedStreams, preferredLanguage)
-            finishSupplementalSourceLookupIfReady(currentJob, PlayerMessage.Res(R.string.player_error_no_streams_other_source))
+        if (canAutoplay) {
+            val started = maybeStartOrScheduleAutoplay(
+                streams = sortedStreams,
+                preferredLanguage = preferredLanguage,
+                searchActive = stillActive,
+                reason = "iptvVod"
+            )
+            if (!started) {
+                finishSupplementalSourceLookupIfReady(currentJob, PlayerMessage.Res(R.string.player_error_no_streams_other_source))
+            }
         }
     }
 
