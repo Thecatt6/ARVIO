@@ -183,3 +183,29 @@ package is marked Installed. If the selected release changes while the catalog
 is open, refresh and select again. New installations stay disabled until you
 enable them; automatic updates remain a separate opt-in. The app does not
 install other assets or automatically execute newly downloaded code.
+
+### Account extension library (personal Supabase)
+
+In the GitHub extension catalog, select **Sync extension library** on each device
+while signed in to the same personal Supabase account. It saves the identifiers
+of installed catalog extensions and displays previously saved extensions with a
+**Restore** action. Restoring downloads the current verified release asset, not
+code from the database, and keeps the extension disabled until explicitly enabled.
+
+This is an additive, on-demand library backup: uninstalling on one device never
+uninstalls on another. An unlinked manually imported JS must match the current
+release SHA-256 to be recognized; arbitrary local files and independently signed
+packages are intentionally excluded. No JS, per-addon settings, URLs, credentials,
+or enable/auto-update decisions are synced. Entries unavailable in the current
+release are counted but cannot be restored.
+
+It uses the existing authenticated `pull_account_sync_items` and
+`push_account_sync_items` RPCs with scope `arvio_local_extension_library_v1`,
+profile ID `account`, and one identifier per row. No SQL migration is necessary
+if the personal bootstrap and verification scripts have already been applied.
+
+Use **Check installed files** in the catalog to check standalone JavaScript
+packages against the locally recorded package digest. Missing or damaged files
+are reported without executing code. Archive packages and unknown digest formats
+are not verified by this check. An integrity match does not establish that the
+script is safe or that its streams work.

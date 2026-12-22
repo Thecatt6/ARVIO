@@ -7,6 +7,11 @@ import android.net.Uri
 import android.provider.OpenableColumns
 import com.arflix.tv.core.plugin.LocalPluginPackage
 import com.arflix.tv.core.plugin.GitHubExtensionRelease
+import com.arflix.tv.core.plugin.ExtensionLibrarySync
+import com.arflix.tv.core.plugin.LocalExtensionHealth
+import com.arflix.tv.domain.model.canUseGitHubRelease
+import com.arflix.tv.data.repository.AuthRepository
+import com.arflix.tv.util.Constants
 import com.arflix.tv.core.plugin.PluginSettingsSchema
 import com.arflix.tv.core.plugin.PluginSettingField
 import com.arflix.tv.data.local.PluginDataStore
@@ -37,6 +42,7 @@ import javax.inject.Inject
 class PluginViewModel @Inject constructor(
     private val pluginManager: PluginManager,
     private val pluginDataStore: PluginDataStore,
+    private val authRepository: AuthRepository,
     @ApplicationContext private val context: Context
 ) : ViewModel() {
 
@@ -124,8 +130,104 @@ class PluginViewModel @Inject constructor(
     private val _catalog = MutableStateFlow<ExtensionCatalogState?>(null)
     internal val catalog = _catalog.asStateFlow()
 
+    private var cloudGeneration = 0
+
+    init {
+        viewModelScope.launch {
+            var owner = authRepository.getCurrentUserId()
+            authRepository.authState.collect {
+                val current = authRepository.getCurrentUserId()
+                if (owner != current) {
+                    owner = current
+                    cloudGeneration++
+                    _catalog.update { state -> state?.copy(cloudIds = null, cloudBusy = false, cloudError = null) }
+                }
+            }
+        }
+    }
+
+    /** Explicit additive sync: never overwrite device-specific settings or remove installed code. */
+    internal fun syncExtensionLibrary() {
+        val state = _catalog.value ?: return
+        if (state.loading || state.installing != null || state.cloudBusy || state.healthBusy || state.entries.isEmpty()) return
+        val owner = authRepository.getCurrentUserId()
+        if (owner == null || Constants.USE_NETLIFY_CLOUD_SYNC) {
+            _catalog.value = state.copy(cloudError = R.string.plugin_library_sign_in)
+            return
+        }
+        val generation = catalogGeneration
+        val cloudRequest = ++cloudGeneration
+        _catalog.value = state.copy(cloudBusy = true, cloudError = null)
+        viewModelScope.launch {
+            try {
+                val local = ExtensionLibrarySync.installedIds(state.entries, pluginDataStore.repositories.first())
+                val cloud = ExtensionLibrarySync.readCloudIds(authRepository.pullAccountSyncItems(
+                    scope = ExtensionLibrarySync.SCOPE, profileId = ExtensionLibrarySync.PROFILE,
+                    limit = 5000, expectedUserId = owner
+                ).getOrThrow())
+                require(authRepository.getCurrentUserId() == owner && cloudRequest == cloudGeneration)
+                if ((local - cloud).isNotEmpty()) {
+                    val response = authRepository.pushAccountSyncItems(
+                        ExtensionLibrarySync.newBookmarks(local, cloud), expectedUserId = owner
+                    ).getOrThrow()
+                    require(org.json.JSONObject(response).optInt("updated_count", -1) == (local - cloud).size)
+                }
+                if (generation == catalogGeneration && cloudRequest == cloudGeneration && authRepository.getCurrentUserId() == owner) {
+                    _catalog.update { it?.copy(cloudBusy = false, cloudIds = local + cloud) }
+                }
+            } catch (e: Exception) {
+                if (e is kotlinx.coroutines.CancellationException) throw e
+                if (generation == catalogGeneration && cloudRequest == cloudGeneration && authRepository.getCurrentUserId() == owner) {
+                    _catalog.update { it?.copy(cloudBusy = false, cloudError = R.string.plugin_library_sync_failed) }
+                }
+            }
+        }
+    }
+
+    internal fun checkCatalogFiles() {
+        val state = _catalog.value ?: return
+        if (state.loading || state.installing != null || state.cloudBusy || state.healthBusy || state.entries.isEmpty()) return
+        val generation = catalogGeneration
+        _catalog.value = state.copy(healthBusy = true, health = emptyMap())
+        viewModelScope.launch {
+            val result = try {
+                withContext(Dispatchers.IO) {
+                    val repos = pluginDataStore.repositories.first()
+                    val scrapers = pluginDataStore.scrapers.first()
+                    state.entries.mapNotNull { entry ->
+                        val repo = repos.singleOrNull { GitHubExtensionRelease.matchesInstalled(entry, it) }
+                            ?: return@mapNotNull null
+                        if (!repo.canUseGitHubRelease(scrapers) ||
+                            !repo.id.matches(Regex("local-[a-f0-9]{64}"))) {
+                            return@mapNotNull entry.id to LocalExtensionHealth.Status.UNKNOWN
+                        }
+                        val status = try {
+                            val checked = LocalExtensionHealth.checkStandalone(
+                                pluginDataStore.getScraperCode("${repo.id}:provider"),
+                                repo.url.removePrefix("local-plugin:"))
+                            // An automatic update may have replaced the generation during this check.
+                            if (pluginDataStore.repositories.first().any { it.id == repo.id && it.url == repo.url }) checked
+                            else LocalExtensionHealth.Status.UNKNOWN
+                        } catch (e: Exception) {
+                            if (e is kotlinx.coroutines.CancellationException) throw e
+                            LocalExtensionHealth.Status.UNKNOWN
+                        }
+                        entry.id to status
+                    }.toMap()
+                }
+            } catch (e: Exception) {
+                if (e is kotlinx.coroutines.CancellationException) throw e
+                if (generation == catalogGeneration) _catalog.update {
+                    it?.copy(healthBusy = false, error = R.string.plugin_health_error)
+                }
+                return@launch
+            }
+            if (generation == catalogGeneration) _catalog.update { it?.copy(healthBusy = false, health = result) }
+        }
+    }
+
     internal fun openCatalog() {
-        if (!supportsLocalImport || _catalog.value?.installing != null || _catalog.value?.loading == true) return
+        if (!supportsLocalImport || _catalog.value?.installing != null || _catalog.value?.loading == true || _catalog.value?.cloudBusy == true || _catalog.value?.healthBusy == true) return
         val generation = ++catalogGeneration
         _catalog.value = ExtensionCatalogState(loading = true)
         viewModelScope.launch {
@@ -139,7 +241,7 @@ class PluginViewModel @Inject constructor(
     }
 
     internal fun dismissCatalog() {
-        if (_catalog.value?.installing == null) {
+        if (_catalog.value?.installing == null && _catalog.value?.cloudBusy != true && _catalog.value?.healthBusy != true) {
             catalogGeneration++
             _catalog.value = null
         }
@@ -147,8 +249,8 @@ class PluginViewModel @Inject constructor(
 
     internal fun installCatalogEntry(entry: GitHubExtensionRelease.Entry) {
         val state = _catalog.value ?: return
-        if (state.installing != null || state.loading || entry !in state.entries) return
-        _catalog.value = state.copy(installing = entry.id, error = null, installed = null)
+        if (state.installing != null || state.loading || state.cloudBusy || state.healthBusy || entry !in state.entries) return
+        _catalog.value = state.copy(installing = entry.id, error = null, installed = null, health = state.health - entry.id)
         viewModelScope.launch {
             val result = pluginManager.installGitHubExtension(entry)
             _catalog.update { current ->

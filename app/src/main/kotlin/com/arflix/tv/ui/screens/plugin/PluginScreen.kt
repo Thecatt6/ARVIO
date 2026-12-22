@@ -490,7 +490,7 @@ fun PluginScreen(
     }
 
     catalog?.let { ExtensionCatalogDialog(it, repositories, viewModel::openCatalog,
-        viewModel::installCatalogEntry, viewModel::dismissCatalog) }
+        viewModel::syncExtensionLibrary, viewModel::checkCatalogFiles, viewModel::installCatalogEntry, viewModel::dismissCatalog) }
 
     if (showAddDialog) {
         AddRepoDialog(

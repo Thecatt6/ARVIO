@@ -1907,7 +1907,7 @@ class AuthRepository @Inject constructor(
         }
     }
 
-    suspend fun pushAccountSyncItems(itemsJson: String): Result<String> {
+    suspend fun pushAccountSyncItems(itemsJson: String, expectedUserId: String? = null): Result<String> {
         return runCatching {
             if (Constants.USE_NETLIFY_CLOUD_SYNC) {
                 return@runCatching JSONObject()
@@ -1919,7 +1919,7 @@ class AuthRepository @Inject constructor(
             val body = JSONObject()
                 .put("p_items", items)
                 .toString()
-            callSupabaseRpc("push_account_sync_items", body)
+            callSupabaseRpc("push_account_sync_items", body, expectedUserId)
         }
     }
 
@@ -1946,7 +1946,8 @@ class AuthRepository @Inject constructor(
     suspend fun pullAccountSyncItems(
         scope: String? = null,
         profileId: String? = null,
-        limit: Int = 1000
+        limit: Int = 1000,
+        expectedUserId: String? = null
     ): Result<String> {
         return runCatching {
             if (Constants.USE_NETLIFY_CLOUD_SYNC) {
@@ -1957,7 +1958,7 @@ class AuthRepository @Inject constructor(
                 .put("p_profile_id", profileId?.takeIf { it.isNotBlank() } ?: JSONObject.NULL)
                 .put("p_limit", limit.coerceIn(1, 5000))
                 .toString()
-            callSupabaseRpc("pull_account_sync_items", body)
+            callSupabaseRpc("pull_account_sync_items", body, expectedUserId)
         }
     }
 
@@ -2001,8 +2002,9 @@ class AuthRepository @Inject constructor(
         return message
     }
 
-    private suspend fun callSupabaseRpc(functionName: String, body: String): String {
+    private suspend fun callSupabaseRpc(functionName: String, body: String, expectedUserId: String? = null): String {
         val session = ensureValidSession() ?: throw IllegalStateException("Session expired")
+        require(expectedUserId == null || (session.user?.id == expectedUserId && getCurrentUserId() == expectedUserId)) { "Account changed" }
         return withContext(Dispatchers.IO) {
             val request = Request.Builder()
                 .url("${Constants.SUPABASE_URL}/rest/v1/rpc/$functionName")

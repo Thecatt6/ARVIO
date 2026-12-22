@@ -15,4 +15,18 @@
     <string name="plugin_catalog_refresh">Aggiorna</string>
     <string name="plugin_local_package_label">Pacchetto locale</string>
     <string name="update_error_invalid_tag">Il tag della release deve essere una versione numerica stabile (ad esempio v2.6.2).</string>
+    <string name="plugin_library_sync">Sincronizza libreria estensioni</string>
+    <string name="plugin_library_syncing">Sincronizzazione libreria…</string>
+    <string name="plugin_library_sync_hint">Salva le estensioni del catalogo nel tuo account e ritrova quelle salvate sugli altri dispositivi. Nessun codice o impostazione viene caricato.</string>
+    <string name="plugin_library_sync_summary">%1$d salvate nel tuo account · %2$d non disponibili in questa release</string>
+    <string name="plugin_library_sign_in">Accedi al tuo account Supabase personale per sincronizzare la libreria delle estensioni.</string>
+    <string name="plugin_library_sync_failed">Sincronizzazione non riuscita. Controlla account e connessione, poi riprova.</string>
+    <string name="plugin_library_restore">Ripristina</string>
+    <string name="plugin_health_check">Controlla file installati</string>
+    <string name="plugin_health_checking">Controllo file…</string>
+    <string name="plugin_health_ok">Integrità verificata</string>
+    <string name="plugin_health_missing">File mancante</string>
+    <string name="plugin_health_damaged">File danneggiato</string>
+    <string name="plugin_health_unknown">Non verificabile</string>
+    <string name="plugin_health_error">Impossibile controllare i file installati.</string>
 </resources>

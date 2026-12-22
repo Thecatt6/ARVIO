@@ -15,4 +15,18 @@
     <string name="plugin_catalog_refresh">Refresh</string>
     <string name="plugin_local_package_label">Local package</string>
     <string name="update_error_invalid_tag">Release tag must be a stable numeric version (for example v2.6.2).</string>
+    <string name="plugin_library_sync">Sync extension library</string>
+    <string name="plugin_library_syncing">Syncing library…</string>
+    <string name="plugin_library_sync_hint">Save installed catalog extensions to your account and find those saved on other devices. No code or settings are uploaded.</string>
+    <string name="plugin_library_sync_summary">%1$d saved in your account · %2$d unavailable in this release</string>
+    <string name="plugin_library_sign_in">Sign in to your personal Supabase account to sync the extension library.</string>
+    <string name="plugin_library_sync_failed">Library sync failed. Check your account and connection, then try again.</string>
+    <string name="plugin_library_restore">Restore</string>
+    <string name="plugin_health_check">Check installed files</string>
+    <string name="plugin_health_checking">Checking files…</string>
+    <string name="plugin_health_ok">Integrity OK</string>
+    <string name="plugin_health_missing">File missing</string>
+    <string name="plugin_health_damaged">File damaged</string>
+    <string name="plugin_health_unknown">Cannot verify</string>
+    <string name="plugin_health_error">Could not check installed files.</string>
 </resources>
