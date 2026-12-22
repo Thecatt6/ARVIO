@@ -278,6 +278,42 @@ class PluginManager @Inject constructor(
         if (enabled) scraperList.filter { it.enabled } else emptyList()
     }
 
+    val localAddons: Flow<List<com.arflix.tv.data.model.Addon>> = combine(scrapers, pluginsEnabled) { list, enabled ->
+        list.mapNotNull { LocalAddonProtocol.addon(it, enabled) }.filter { it.isEnabled }
+    }
+
+    suspend fun toggleLocalAddon(id: String): Boolean {
+        val scraper = scrapers.first().firstOrNull { it.localAddonManifest != null && LocalAddonProtocol.instanceId(it.id) == id } ?: return false
+        toggleScraper(scraper.id, !scraper.enabled)
+        return true
+    }
+
+    suspend fun removeLocalAddon(id: String): Boolean {
+        val scraper = scrapers.first().firstOrNull { it.localAddonManifest != null && LocalAddonProtocol.instanceId(it.id) == id } ?: return false
+        // A ZIP may contain unrelated providers: disable this provider rather than deleting the whole package.
+        toggleScraper(scraper.id, false)
+        return true
+    }
+
+    internal suspend fun localAddonResource(rawUrl: String, resource: String): String {
+        val request = LocalAddonProtocol.route(rawUrl, resource)
+        val scraper = enabledScrapers.first().firstOrNull {
+            it.manifestEnabled && it.localAddonManifest != null && LocalAddonProtocol.instanceId(it.id) == request.addonId
+        } ?: throw java.io.IOException("Local addon disabled or absent")
+        val manifest = requireNotNull(scraper.localAddonManifest)
+        require(request.type in manifest.types && manifest.resources.any { it.name == resource })
+        if (resource == "catalog") {
+            val catalog = manifest.catalogs.firstOrNull { it.type == request.type && it.id == request.id } ?: error("Unknown catalog")
+            require(request.extra.keys.all { key -> catalog.extra.orEmpty().any { it.name == key } })
+        } else {
+            require(manifest.idPrefixes.isNullOrEmpty() || manifest.idPrefixes.any { request.id.startsWith(it) })
+        }
+        val code = dataStore.getScraperCode(scraper.id) ?: throw java.io.IOException("Local addon is missing")
+        val fields = PluginSettingsSchema.read(code)
+        val settings = PluginSettingsSchema.effective(fields, dataStore.getScraperSettings(scraper.id))
+        return withContext(pluginDispatcher) { runtime.executeResource(code, request, scraper.id, settings) }
+    }
+
     /**
      * Add a new repository from manifest URL.
      * Auto-detects format: tries the plugin manifest first, then external repo format.
@@ -337,7 +373,7 @@ class PluginManager @Inject constructor(
                 version = info.version, filename = info.filename, supportedTypes = info.supportedTypes,
                 enabled = false, manifestEnabled = info.enabled, logo = info.logo,
                 contentLanguage = info.contentLanguage.orEmpty(), repositoryId = repoId, formats = info.formats,
-                localCodeGeneration = digest
+                localCodeGeneration = digest, localAddonManifest = LocalAddonProtocol.read(code)
             ) to code
         }
         return PreparedLocalPackage(repo, scripts)
@@ -777,7 +813,7 @@ class PluginManager @Inject constructor(
         }
 
         val enabledScraperList = enabledScrapers.first()
-            .filter { it.supportsType(mediaType) }
+            .filter { it.localAddonManifest == null && it.supportsType(mediaType) }
 
         if (enabledScraperList.isEmpty()) {
             return@coroutineScope emptyList()
@@ -821,7 +857,7 @@ class PluginManager @Inject constructor(
         allowedProviderIds: Set<String>? = null
     ): Flow<Pair<ScraperInfo, List<LocalScraperResult>?>> = channelFlow {
         val enabledList = enabledScrapers.first()
-            .filter { it.supportsType(mediaType) }
+            .filter { it.localAddonManifest == null && it.supportsType(mediaType) }
             .filter { allowedProviderIds == null || "plugin_repo:${it.repositoryId?.takeIf(String::isNotBlank) ?: "default"}" in allowedProviderIds }
 
         if (enabledList.isEmpty() || !dataStore.pluginsEnabled.first()) {
@@ -1017,6 +1053,37 @@ class PluginManager @Inject constructor(
         }
 
         diagnostics.addStep("Scraper: ${scraper.name} (type=${scraper.type})")
+
+        if (scraper.localAddonManifest != null) {
+            return try {
+                val manifest = scraper.localAddonManifest
+                val catalog = manifest.catalogs.firstOrNull() ?: error("No catalog declared for this diagnostic")
+                val id = LocalAddonProtocol.instanceId(scraper.id)
+                val base = "https://${LocalAddonProtocol.HOST}/$id"
+                fun segment(value: String) = java.net.URLEncoder.encode(value, "UTF-8").replace("+", "%20")
+                val gson = com.google.gson.Gson()
+                val response = gson.fromJson(localAddonResource("$base/catalog/${catalog.type}/${segment(catalog.id)}.json", "catalog"), com.arflix.tv.data.api.StremioCatalogResponse::class.java)
+                val items = response.metas ?: response.items.orEmpty()
+                diagnostics.addStep("Catalog: ${items.size} items")
+                val first = items.firstOrNull() ?: return Result.success(emptyList<LocalScraperResult>() to diagnostics)
+                val contentId = requireNotNull(first.id)
+                val meta = if (manifest.resources.any { it.name == "meta" }) {
+                    gson.fromJson(localAddonResource("$base/meta/${catalog.type}/${segment(contentId)}.json", "meta"), com.arflix.tv.data.api.StremioMetaResponse::class.java).meta
+                } else first
+                diagnostics.addStep("Metadata: ${if (meta != null) "OK" else "empty"}")
+                val streamId = if (catalog.type == "series") meta?.videos?.firstOrNull()?.id else contentId
+                val streams = if (streamId != null && manifest.resources.any { it.name == "stream" }) {
+                    gson.fromJson(localAddonResource("$base/stream/${catalog.type}/${segment(streamId)}.json", "stream"), com.arflix.tv.data.api.StremioStreamResponse::class.java).streams.orEmpty()
+                        .mapNotNull { stream -> stream.url?.let { url -> LocalScraperResult(stream.title ?: stream.name.orEmpty(), stream.name, url, provider = scraper.name) } }
+                } else emptyList()
+                diagnostics.addStep("Result: ${streams.size} streams")
+                Result.success(streams to diagnostics)
+            } catch (e: Exception) {
+                if (e is kotlinx.coroutines.CancellationException) throw e
+                diagnostics.addStep("Local resource diagnostic failed: ${e.javaClass.simpleName}")
+                Result.success(emptyList<LocalScraperResult>() to diagnostics)
+            }
+        }
 
         // Use a popular movie for testing (The Matrix - 603)
         val testTmdbId = "603"

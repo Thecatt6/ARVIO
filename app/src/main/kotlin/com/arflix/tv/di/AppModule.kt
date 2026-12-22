@@ -204,14 +204,15 @@ object AppModule {
     @Provides
     @Singleton
     @JvmStatic
-    fun provideStreamApi(okHttpClient: OkHttpClient): StreamApi {
+    fun provideStreamApi(okHttpClient: OkHttpClient, plugins: dagger.Lazy<com.arflix.tv.core.plugin.PluginManager>): StreamApi {
         // Base URL doesn't matter for dynamic URLs
-        return Retrofit.Builder()
+        val remote = Retrofit.Builder()
             .baseUrl("https://api.themoviedb.org/")
             .client(okHttpClient)
             .addConverterFactory(GsonConverterFactory.create())
             .build()
             .create(StreamApi::class.java)
+        return com.arflix.tv.data.api.LocalResourceStreamApi(remote) { url, resource -> plugins.get().localAddonResource(url, resource) }
     }
 
     // Skip intro providers (IntroDB + AniSkip + ARM).

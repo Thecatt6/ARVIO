@@ -173,18 +173,20 @@ class PluginRuntime @Inject constructor() {
         scraperId: String,
         scraperSettings: Map<String, Any> = emptyMap()
     ): List<LocalScraperResult> = withTimeout(PLUGIN_TIMEOUT_MS) {
-        executePluginInternal(code, tmdbId, mediaType, season, episode, scraperId, scraperSettings)
+        parseJsonResults(executePluginInternal(code, "getStreams", "[${gson.toJson(tmdbId)},${gson.toJson(mediaType)},${season ?: "undefined"},${episode ?: "undefined"}]", scraperId, scraperSettings))
+    }
+
+    internal suspend fun executeResource(code: String, request: LocalAddonProtocol.Request, scraperId: String, settings: Map<String, Any>): String = withTimeout(PLUGIN_TIMEOUT_MS) {
+        executePluginInternal(code, "handleResource", gson.toJson(listOf(request)), scraperId, settings)
     }
 
     private suspend fun executePluginInternal(
         code: String,
-        tmdbId: String,
-        mediaType: String,
-        season: Int?,
-        episode: Int?,
+        functionName: String,
+        argumentsJson: String,
         scraperId: String,
         scraperSettings: Map<String, Any>
-    ): List<LocalScraperResult> {
+    ): String {
         val documentCache = ConcurrentHashMap<String, Document>()
         val elementCache = ConcurrentHashMap<String, Element>()
         val inFlightCalls = ConcurrentHashMap.newKeySet<Call>()
@@ -253,7 +255,7 @@ class PluginRuntime @Inject constructor() {
                     // Define URL parser
                     function("__parse_url") { args ->
                         val urlString = args.getOrNull(0)?.toString() ?: ""
-                        parseUrl(urlString)
+                        parseUrl(urlString, args.getOrNull(1)?.toString()?.takeIf { it.isNotBlank() })
                     }
 
                     // Define cheerio load function
@@ -401,37 +403,29 @@ class PluginRuntime @Inject constructor() {
                 """.trimIndent()
                 evaluate<Any?>(wrappedCode)
 
-                // Call getStreams and capture result
-                val seasonArg = season?.toString() ?: "undefined"
-                val episodeArg = episode?.toString() ?: "undefined"
-
+                // Call the selected exported handler with JSON-escaped arguments.
                 val callCode = """
                     (async function() {
                         try {
-                            var getStreams = module.exports.getStreams || globalThis.getStreams;
-                            if (!getStreams) {
-                                console.error("getStreams function not found on module.exports or globalThis");
-                                __capture_result(JSON.stringify([]));
-                                return;
-                            }
-                            console.log("Calling getStreams with tmdbId=$tmdbId type=$mediaType s=$seasonArg e=$episodeArg");
-                            var result = await getStreams("$tmdbId", "$mediaType", $seasonArg, $episodeArg);
-                            console.log("getStreams returned: " + (result ? result.length : 0) + " streams");
-                            __capture_result(JSON.stringify(result || []));
+                            var handler = module.exports["$functionName"] || globalThis["$functionName"];
+                            if (typeof handler !== 'function') throw Error('Handler not found');
+                            var result = await handler.apply(null, $argumentsJson);
+                            __capture_result(JSON.stringify(result == null ? null : result));
                         } catch (e) {
-                            console.error("getStreams error:", e.message || e, e.stack || "");
-                            __capture_result(JSON.stringify([]));
+                            console.error("Plugin handler failed: $functionName");
+                            __capture_result("null");
                         }
                     })();
                 """.trimIndent()
 
-                    evaluate<Any?>(callCode)
+                evaluate<Any?>(callCode)
 
                 // Wait for the JS async execution to finish and capture the result
                 resultJson = resultChannel.receive()
             }
 
-            return parseJsonResults(resultJson)
+            require(resultJson.length <= MAX_FETCH_BODY_CHARS) { "Plugin response too large" }
+            return resultJson
 
         } catch (e: Exception) {
             Log.e(TAG, "Plugin execution failed: ${e.message}", e)
@@ -602,15 +596,18 @@ class PluginRuntime @Inject constructor() {
         return BoundedReadResult(out.toByteArray(), truncated)
     }
 
-    private fun parseUrl(urlString: String): String {
+    private fun parseUrl(urlString: String, base: String? = null): String {
         return try {
-            val url = URL(urlString)
+            val url = if (base == null) URL(urlString) else URL(URL(base), urlString)
             gson.toJson(mapOf(
+                "href" to url.toExternalForm(),
+                "username" to url.userInfo.orEmpty().substringBefore(':'),
+                "password" to url.userInfo.orEmpty().substringAfter(':', ""),
                 "protocol" to "${url.protocol}:",
                 "host" to if (url.port > 0) "${url.host}:${url.port}" else url.host,
                 "hostname" to url.host,
                 "port" to if (url.port > 0) url.port.toString() else "",
-                "pathname" to (url.path ?: "/"),
+                "pathname" to (url.path?.ifEmpty { "/" } ?: "/"),
                 "search" to if (url.query != null) "?${url.query}" else "",
                 "hash" to if (url.ref != null) "#${url.ref}" else ""
             ))
@@ -786,20 +783,12 @@ class PluginRuntime @Inject constructor() {
 
             // URL class
             var URL = function(urlString, base) {
-                var fullUrl = urlString;
-                if (base && !/^https?:\/\//i.test(urlString)) {
-                    // Resolve relative URL against base
-                    var b = typeof base === 'string' ? base : base.href;
-                    if (urlString.charAt(0) === '/') {
-                        var m = b.match(/^(https?:\/\/[^\/]+)/);
-                        fullUrl = m ? m[1] + urlString : urlString;
-                    } else {
-                        fullUrl = b.replace(/\/[^\/]*$/, '/') + urlString;
-                    }
-                }
-                var parsed = __parse_url(fullUrl);
+                var raw = String(urlString);
+                var parsed = __parse_url(raw, base == null ? '' : (typeof base === 'string' ? base : base.href));
                 var data = JSON.parse(parsed);
-                this.href = fullUrl;
+                this.href = data.href || raw;
+                this.username = data.username || '';
+                this.password = data.password || '';
                 this.protocol = data.protocol;
                 this.host = data.host;
                 this.hostname = data.hostname;
@@ -808,74 +797,110 @@ class PluginRuntime @Inject constructor() {
                 this.search = data.search;
                 this.hash = data.hash;
                 this.origin = data.protocol + '//' + data.host;
-                // Build searchParams from search string
+                // Keep query changes visible to callers of href/toString, as in browser URLs.
+                var self = this;
                 this.searchParams = new URLSearchParams(data.search || '');
+                this.searchParams._onChange = function() {
+                    var query = self.searchParams.toString();
+                    var baseHref = self.href.split('#')[0].split('?')[0];
+                    self.search = query ? '?' + query : '';
+                    self.href = baseHref + self.search + self.hash;
+                };
             };
             URL.prototype.toString = function() { return this.href; };
 
-            // URLSearchParams class
+            // URLSearchParams: retain ordering, duplicate keys and empty values.
             var URLSearchParams = function(init) {
-                this._params = {};
+                this._params = [];
                 var self = this;
-                if (init && typeof init === 'object' && !Array.isArray(init)) {
+                function decode(value) {
+                    var decoded = value.split('+').join(' ');
+                    try { return decodeURIComponent(decoded); } catch (e) { return decoded; }
+                }
+                if (init instanceof URLSearchParams) {
+                    this._params = init._params.map(function(pair) { return pair.slice(); });
+                } else if (Array.isArray(init)) {
+                    init.forEach(function(pair) {
+                        if (!Array.isArray(pair) || pair.length !== 2) throw new TypeError('Expected key/value pair');
+                        self._params.push([String(pair[0]), String(pair[1])]);
+                    });
+                } else if (init && typeof init === 'object') {
                     Object.keys(init).forEach(function(key) {
-                        self._params[key] = String(init[key]);
+                        self._params.push([key, String(init[key])]);
                     });
                 } else if (typeof init === 'string') {
-                    init.replace(/^\?/, '').split('&').forEach(function(pair) {
-                        var parts = pair.split('=');
-                        if (parts[0]) {
-                            self._params[decodeURIComponent(parts[0])] = decodeURIComponent(parts[1] || '');
-                        }
+                    (init.charAt(0) === '?' ? init.slice(1) : init).split('&').forEach(function(pair) {
+                        if (!pair) return;
+                        var index = pair.indexOf('=');
+                        self._params.push([decode(index < 0 ? pair : pair.slice(0, index)),
+                            decode(index < 0 ? '' : pair.slice(index + 1))]);
                     });
                 }
             };
+            URLSearchParams.prototype._changed = function() {
+                if (typeof this._onChange === 'function') this._onChange();
+            };
             URLSearchParams.prototype.toString = function() {
-                var self = this;
-                return Object.keys(this._params).map(function(key) {
-                    return encodeURIComponent(key) + '=' + encodeURIComponent(self._params[key]);
+                function encode(value) {
+                    return encodeURIComponent(value).replace(/[!'()~]/g, function(c) {
+                        return '%' + c.charCodeAt(0).toString(16).toUpperCase();
+                    }).split('%20').join('+');
+                }
+                return this._params.map(function(pair) {
+                    return encode(pair[0]) + '=' + encode(pair[1]);
                 }).join('&');
             };
             URLSearchParams.prototype.get = function(key) {
-                return this._params.hasOwnProperty(key) ? this._params[key] : null;
+                key = String(key);
+                var pair = this._params.find(function(p) { return p[0] === key; });
+                return pair ? pair[1] : null;
             };
             URLSearchParams.prototype.set = function(key, value) {
-                this._params[key] = String(value);
+                key = String(key); value = String(value);
+                var found = false;
+                this._params = this._params.filter(function(pair) {
+                    if (pair[0] !== key) return true;
+                    if (found) return false;
+                    found = true; pair[1] = value; return true;
+                });
+                if (!found) this._params.push([key, value]);
+                this._changed();
             };
             URLSearchParams.prototype.append = function(key, value) {
-                this._params[key] = String(value);
+                this._params.push([String(key), String(value)]);
+                this._changed();
             };
             URLSearchParams.prototype.has = function(key) {
-                return this._params.hasOwnProperty(key);
+                return this.get(key) !== null;
             };
             URLSearchParams.prototype.delete = function(key) {
-                delete this._params[key];
+                key = String(key);
+                this._params = this._params.filter(function(pair) { return pair[0] !== key; });
+                this._changed();
             };
             URLSearchParams.prototype.keys = function() {
-                return Object.keys(this._params);
+                return this._params.map(function(pair) { return pair[0]; });
             };
             URLSearchParams.prototype.values = function() {
-                var self = this;
-                return Object.keys(this._params).map(function(k) { return self._params[k]; });
+                return this._params.map(function(pair) { return pair[1]; });
             };
             URLSearchParams.prototype.entries = function() {
-                var self = this;
-                return Object.keys(this._params).map(function(k) { return [k, self._params[k]]; });
+                return this._params.map(function(pair) { return pair.slice(); });
             };
-            URLSearchParams.prototype.forEach = function(callback) {
-                var self = this;
-                Object.keys(this._params).forEach(function(key) {
-                    callback(self._params[key], key, self);
-                });
+            URLSearchParams.prototype.forEach = function(callback, thisArg) {
+                for (var i = 0; i < this._params.length; i++) {
+                    var pair = this._params[i];
+                    callback.call(thisArg, pair[1], pair[0], this);
+                }
             };
             URLSearchParams.prototype.getAll = function(key) {
-                return this._params.hasOwnProperty(key) ? [this._params[key]] : [];
+                key = String(key);
+                return this._params.filter(function(pair) { return pair[0] === key; })
+                    .map(function(pair) { return pair[1]; });
             };
             URLSearchParams.prototype.sort = function() {
-                var sorted = {};
-                var self = this;
-                Object.keys(this._params).sort().forEach(function(k) { sorted[k] = self._params[k]; });
-                this._params = sorted;
+                this._params.sort(function(a,b) { return a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0; });
+                this._changed();
             };
 
             // Cheerio implementation

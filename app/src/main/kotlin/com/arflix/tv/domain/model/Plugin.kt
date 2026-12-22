@@ -119,7 +119,8 @@ data class ScraperInfo(
     val repositoryId: String,
     val formats: List<String>?,
     val type: RepositoryType = RepositoryType.JS_PLUGIN,
-    val localCodeGeneration: String? = null
+    val localCodeGeneration: String? = null,
+    val localAddonManifest: com.arflix.tv.data.model.AddonManifest? = null
 ) {
     fun supportsType(type: String): Boolean {
         fun normalize(value: String): String {

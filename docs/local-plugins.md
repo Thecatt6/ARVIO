@@ -101,3 +101,32 @@ the provider does, including how it uses its existing settings.
 See [the publisher tool](../tools/local-provider/README.md#publish-signed-updates)
 for generating keys and signed feeds. Never include private signing keys
 in a repository or an addon.
+
+## Local catalog, metadata and stream resources (experimental)
+
+Import `tools/local-provider/demo-local-addon.js` and enable it under Plugins.
+The Home catalog, search, native detail and stream requests use the same local
+resource handler, with no HTTP listener. Restart the app or refresh Home if the
+catalog has not appeared yet. The demo uses an openly licensed Blender film.
+
+A local JS file (or JS entry in a ZIP) may declare a one-line `// @arvio-addon`
+JSON manifest in the first 24 lines, as in the demo. This is separate from the
+optional `@arvio-settings` and `@arvio-update` declarations. Supported media types
+are `movie`, `series`; resources are `catalog`, `meta`, `stream`; catalog extras
+are `search`, `skip`. Metadata requires explicit `idPrefixes`. The provider
+exports `module.exports.handleResource = async ({ resource, type, id, extra }) => ...`.
+Return `{metas:[...]}`, `{meta: {...}}` (or `null`) and `{streams:[...]}` for the
+respective resources. These follow the existing Stremio response models in
+`StreamApi.kt`. `extra` values are strings. Existing `getStreams` providers are
+unchanged; resource-mode providers must use `handleResource` instead. Do not
+return arbitrary URLs from untrusted sources or access content without permission.
+
+This is not a Node.js emulator. Port filesystem, environment, Node networking,
+buffer and server dependencies to injected settings and the native fetch bridge;
+use strict public-only fetch for authorized HTTP endpoints. State is recreated for
+each resource call. Virtual addon entries are derived from locally installed files,
+not installed via remote URLs. Remove the package under Plugins; disabling a
+provider under Addons removes it from the active addon list but keeps the local package; re-enable it under Plugins.
+Resource-mode support is experimental until verified on Android. No website-specific
+adapter is bundled. Catalog order may sync like other catalog preferences, but
+local scripts must be installed independently on each device.

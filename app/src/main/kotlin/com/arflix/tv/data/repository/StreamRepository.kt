@@ -359,7 +359,8 @@ class StreamRepository @Inject constructor(
     private val streamIntegrationRepository: StreamIntegrationRepository,
     private val youTubeExtractor: InAppYouTubeExtractor = InAppYouTubeExtractor(),
     private val partnerDelivery: dagger.Lazy<PartnerDeliveryRepository>? = null,
-    private val usenetRepository: dagger.Lazy<UsenetRepository>? = null
+    private val usenetRepository: dagger.Lazy<UsenetRepository>? = null,
+    private val pluginManager: dagger.Lazy<com.arflix.tv.core.plugin.PluginManager>? = null
 ) {
     private val gson = Gson()
     private val TAG = "StreamRepository"
@@ -672,11 +673,20 @@ class StreamRepository @Inject constructor(
             enforceOpenSubtitles(addons).map { sanitizeAddonDisplayName(it) }
         }
 
-    val installedAddons: Flow<List<Addon>> = if (!com.arflix.tv.BuildConfig.PARTNER_MANAGEMENT_ENABLED || partnerDelivery == null) {
+    private val remoteInstalledAddons: Flow<List<Addon>> = if (!com.arflix.tv.BuildConfig.PARTNER_MANAGEMENT_ENABLED || partnerDelivery == null) {
         personalAddons
     } else kotlinx.coroutines.flow.combine(personalAddons, partnerDelivery.get().deliveries) { personal, delivery ->
         personal.filterNot { PartnerCatalogs.isManaged(it.id) } + delivery?.addons.orEmpty()
     }
+
+    val installedAddons: Flow<List<Addon>> = if (pluginManager == null) remoteInstalledAddons else
+        kotlinx.coroutines.flow.combine(remoteInstalledAddons, pluginManager.get().localAddons) { remote, local ->
+            remote.filterNot(::isDeviceLocalAddon) + local
+        }
+
+    private fun isDeviceLocalAddon(addon: Addon): Boolean =
+        com.arflix.tv.core.plugin.LocalAddonProtocol.isLocalId(addon.id) ||
+            com.arflix.tv.core.plugin.LocalAddonProtocol.isLocalUrl(addon.url)
 
     private fun readSharedOrLegacyAddons(prefs: Preferences): List<Addon>? {
         parseAddons(prefs[sharedAddonsKey])?.takeIf { it.isNotEmpty() }?.let { return it }
@@ -763,6 +773,10 @@ class StreamRepository @Inject constructor(
     }
 
     suspend fun toggleAddon(addonId: String) {
+        if (com.arflix.tv.core.plugin.LocalAddonProtocol.isLocalId(addonId)) {
+            pluginManager?.get()?.toggleLocalAddon(addonId)
+            return
+        }
         val now = System.currentTimeMillis()
         updateAddons { current ->
             current.map { addon ->
@@ -1028,7 +1042,7 @@ class StreamRepository @Inject constructor(
     }
 
     private suspend fun refreshInstalledAddonsLocked(): AddonRefreshReport {
-        val currentAddons = installedAddons.first()
+        val currentAddons = remoteInstalledAddons.first()
         var refreshedCount = 0
         var failedCount = 0
         val now = System.currentTimeMillis()
@@ -1298,6 +1312,10 @@ class StreamRepository @Inject constructor(
     }
 
     suspend fun removeAddon(addonId: String) {
+        if (com.arflix.tv.core.plugin.LocalAddonProtocol.isLocalId(addonId)) {
+            pluginManager?.get()?.removeLocalAddon(addonId)
+            return
+        }
         if (addonId == "opensubtitles") return
         updateAddons(removedIds = setOf(addonId)) { current -> current.filter { it.id != addonId } }
     }
@@ -1331,7 +1349,7 @@ class StreamRepository @Inject constructor(
     }
 
     suspend fun replaceAddonsFromCloud(addons: List<Addon>) {
-        saveAddons(enforceOpenSubtitles(addons).filterNot(::isIncompleteExternalAddon), stampChange = false)
+        saveAddons(enforceOpenSubtitles(addons).filterNot { isIncompleteExternalAddon(it) || isDeviceLocalAddon(it) }, stampChange = false)
     }
 
     suspend fun getAddonsForProfile(profileId: String): List<Addon> {
@@ -1342,7 +1360,7 @@ class StreamRepository @Inject constructor(
     }
 
     suspend fun replaceAddonsForProfile(profileId: String, addons: List<Addon>) {
-        val resolved = enforceOpenSubtitles(addons).filterNot(::isIncompleteExternalAddon)
+        val resolved = enforceOpenSubtitles(addons).filterNot { isIncompleteExternalAddon(it) || isDeviceLocalAddon(it) }
         context.streamDataStore.edit { prefs ->
             prefs[sharedAddonsKey] = gson.toJson(resolved)
             prefs.remove(sharedPendingAddonsKey)
@@ -1354,7 +1372,7 @@ class StreamRepository @Inject constructor(
     }
 
     suspend fun replaceSharedAddonsFromCloud(addons: List<Addon>) {
-        val resolved = enforceOpenSubtitles(addons).filterNot(::isIncompleteExternalAddon)
+        val resolved = enforceOpenSubtitles(addons).filterNot { isIncompleteExternalAddon(it) || isDeviceLocalAddon(it) }
         context.streamDataStore.edit { prefs ->
             prefs[sharedAddonsKey] = gson.toJson(resolved)
             prefs.remove(sharedPendingAddonsKey)
@@ -1411,7 +1429,7 @@ class StreamRepository @Inject constructor(
                 local.copy(addons = legacy.filterNot { local.changes[it.id]?.removed == true },
                     updatedAt = maxOf(local.updatedAt, updatedAt))
             }
-            val persistedAddons = enforceOpenSubtitles(resolved.addons).filterNot(::isIncompleteExternalAddon)
+            val persistedAddons = enforceOpenSubtitles(resolved.addons).filterNot { isIncompleteExternalAddon(it) || isDeviceLocalAddon(it) }
             prefs[sharedAddonsKey] = gson.toJson(persistedAddons)
             prefs.remove(sharedPendingAddonsKey)
             prefs[addonChangesKey] = gson.toJson(resolved.changes)
@@ -1454,7 +1472,7 @@ class StreamRepository @Inject constructor(
         // active profile key so older builds/cloud payloads can still recover it.
         context.streamDataStore.edit { prefs ->
             val previous = addonCloudState(prefs)
-            val addons = transform(previous.addons).filterNot { PartnerCatalogs.isManaged(it.id) }
+            val addons = transform(previous.addons).filterNot { PartnerCatalogs.isManaged(it.id) || isDeviceLocalAddon(it) }
             if (stampChange && addons == previous.addons && addedIds.isEmpty() && removedIds.isEmpty()) return@edit
             if (stampChange) {
                 val timestamp = maxOf(System.currentTimeMillis(), previous.updatedAt + 1)
@@ -1523,7 +1541,7 @@ class StreamRepository @Inject constructor(
         // Deprecated path: addons are synced via account_sync_state payload per profile.
     }
 
-    private fun parseAddons(json: String?): List<Addon>? = parseAddonListJson(gson, json)
+    private fun parseAddons(json: String?): List<Addon>? = parseAddonListJson(gson, json)?.filterNot(::isDeviceLocalAddon)
 
     private fun mergeAddonLists(primary: List<Addon>, secondary: List<Addon>): List<Addon> {
         val merged = LinkedHashMap<String, Addon>()

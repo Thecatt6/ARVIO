@@ -23,6 +23,11 @@ class PluginManager @Inject constructor() {
 
     val enabledScrapers: Flow<List<ScraperInfo>> = flowOf(emptyList())
 
+    val localAddons: Flow<List<com.arflix.tv.data.model.Addon>> = flowOf(emptyList())
+    suspend fun toggleLocalAddon(id: String): Boolean = false
+    suspend fun removeLocalAddon(id: String): Boolean = false
+    internal suspend fun localAddonResource(rawUrl: String, resource: String): String = throw java.io.IOException("Local addons unavailable")
+
     val supportsLocalImport: Boolean = false
 
     suspend fun setLocalAutoUpdate(repoId: String, enabled: Boolean) {}
