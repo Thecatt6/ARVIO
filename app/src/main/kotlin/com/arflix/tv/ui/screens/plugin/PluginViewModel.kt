@@ -140,11 +140,16 @@ class PluginViewModel @Inject constructor(
     }
 
     internal fun setLocalAutoUpdate(repoId: String, enabled: Boolean) {
+        if (repoId in _updatingLocal.value) return
+        _updatingLocal.update { it + repoId }
         viewModelScope.launch {
+            _uiState.update { it.copy(errorMessage = null, successMessage = null) }
             try { pluginManager.setLocalAutoUpdate(repoId, enabled) }
             catch (e: Exception) {
                 if (e is kotlinx.coroutines.CancellationException) throw e
                 _uiState.update { it.copy(errorMessage = PluginMessage(R.string.plugin_update_failed)) }
+            } finally {
+                _updatingLocal.update { it - repoId }
             }
         }
     }

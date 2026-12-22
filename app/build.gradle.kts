@@ -100,7 +100,7 @@ android {
         targetSdk = 36
         versionCode = 328
         versionName = "2.6.1"
-        buildConfigField("String", "GITHUB_OWNER", "\"ProdigyV21\"")
+        buildConfigField("String", "GITHUB_OWNER", "\"Thecatt6\"")
         buildConfigField("String", "GITHUB_REPO", "\"ARVIO\"")
         buildConfigField("Boolean", "FEATURE_PLUGINS_ENABLED", "false")
         buildConfigField("Boolean", "PARTNER_MANAGEMENT_ENABLED", (providers.gradleProperty("partnerManagement").orNull == "true").toString())

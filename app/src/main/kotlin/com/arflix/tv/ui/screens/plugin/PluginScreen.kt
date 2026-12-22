@@ -62,6 +62,8 @@ import com.arflix.tv.ui.screens.settings.settingsFocusSlot
 import com.arflix.tv.util.LocalDeviceType
 
 import com.arflix.tv.domain.model.PluginRepository
+import com.arflix.tv.domain.model.canUseGitHubRelease
+import com.arflix.tv.domain.model.isLocalImport
 import com.arflix.tv.domain.model.RepositoryType
 
 @Composable
@@ -106,7 +108,9 @@ fun PluginScreen(
     // Slot repos.size + scrapers.size + 1: Reset button
     val scrapersCount = if (scrapers.isEmpty()) 1 else scrapers.size
     val settingsStartIdx = 1 + repositories.size + scrapersCount
-    val updateRepos = repositories.filter { it.localUpdate != null && it.url.startsWith(com.arflix.tv.domain.model.LOCAL_PLUGIN_PREFIX) }
+    val updateRepos = if (viewModel.supportsLocalImport) repositories.filter {
+        it.isLocalImport() && (it.localUpdate != null || it.canUseGitHubRelease(scrapers))
+    } else emptyList()
     val updatesStartIdx = settingsStartIdx + settingsScrapers.size
     val totalItems = updatesStartIdx + updateRepos.size * 2 + 1
 
@@ -250,12 +254,14 @@ fun PluginScreen(
                 MobileSettingsCategory(title = stringResource(R.string.plugin_update_title)) {
                     updateRepos.forEach { repo ->
                         MobileSettingsRow(icon = Icons.Default.Refresh, title = repo.name,
-                            subtitle = stringResource(R.string.plugin_update_version, repo.localUpdate!!.version),
+                            subtitle = if (repo.localUpdate != null) stringResource(R.string.plugin_update_version, repo.localUpdate.version)
+                            else if (repo.githubReleaseVersion != null) stringResource(R.string.plugin_update_github_version, repo.githubReleaseVersion)
+                            else stringResource(R.string.plugin_update_github_source),
                             value = stringResource(if (repo.id in updatingLocal) R.string.plugin_update_checking else R.string.plugin_update_check),
                             isFocused = false, onClick = { viewModel.checkLocalUpdate(repo.id) })
                         MobileSettingsRow(icon = Icons.Default.Settings,
                             title = stringResource(R.string.plugin_update_auto),
-                            subtitle = stringResource(R.string.plugin_update_auto_note),
+                            subtitle = stringResource(if (repo.localUpdate != null) R.string.plugin_update_auto_note else R.string.plugin_update_github_auto_note),
                             value = stringResource(if (repo.autoUpdateLocal) R.string.on else R.string.off),
                             isToggle = true, toggleChecked = repo.autoUpdateLocal,
                             isFocused = false, onClick = { viewModel.setLocalAutoUpdate(repo.id, !repo.autoUpdateLocal) })
@@ -423,13 +429,15 @@ fun PluginScreen(
                 updateRepos.forEachIndexed { index, repo ->
                     FocusableSettingsRow(index = updatesStartIdx + index * 2, focusedIndex = focusedIndex,
                         icon = Icons.Default.Refresh, title = repo.name,
-                        subtitle = stringResource(R.string.plugin_update_version, repo.localUpdate!!.version),
+                        subtitle = if (repo.localUpdate != null) stringResource(R.string.plugin_update_version, repo.localUpdate.version)
+                            else if (repo.githubReleaseVersion != null) stringResource(R.string.plugin_update_github_version, repo.githubReleaseVersion)
+                            else stringResource(R.string.plugin_update_github_source),
                         value = stringResource(if (repo.id in updatingLocal) R.string.plugin_update_checking else R.string.plugin_update_check),
                         onClick = { viewModel.checkLocalUpdate(repo.id) })
                     Spacer(modifier = Modifier.height(8.dp))
                     FocusableSettingsToggleRow(index = updatesStartIdx + index * 2 + 1, focusedIndex = focusedIndex,
                         title = stringResource(R.string.plugin_update_auto),
-                        subtitle = stringResource(R.string.plugin_update_auto_note), isEnabled = repo.autoUpdateLocal,
+                        subtitle = stringResource(if (repo.localUpdate != null) R.string.plugin_update_auto_note else R.string.plugin_update_github_auto_note), isEnabled = repo.autoUpdateLocal,
                         onToggle = { viewModel.setLocalAutoUpdate(repo.id, it) })
                     Spacer(modifier = Modifier.height(12.dp))
                 }

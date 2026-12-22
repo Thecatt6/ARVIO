@@ -64,6 +64,7 @@ class AppUpdateRepository @Inject constructor(
 
                 okHttpClient.newCall(request).execute().use { response ->
                     if (!response.isSuccessful) {
+                        if (response.code == 404) error(context.getString(R.string.update_error_no_release))
                         error(context.getString(R.string.update_error_github_api, response.code))
                     }
                     val body = response.body?.string().orEmpty()

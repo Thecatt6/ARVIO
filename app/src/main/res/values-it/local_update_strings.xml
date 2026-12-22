@@ -1,5 +1,5 @@
 <resources>
-    <string name="plugin_update_title">Aggiornamenti addon firmati</string>
+    <string name="plugin_update_title">Aggiornamenti addon locali</string>
     <string name="plugin_update_version">Versione aggiornamento %1$d</string>
     <string name="plugin_update_check">Controlla e installa</string>
     <string name="plugin_update_checking">Controllo…</string>
@@ -8,4 +8,8 @@
     <string name="plugin_update_done">Addon aggiornato. Impostazioni conservate.</string>
     <string name="plugin_update_current">L’addon è aggiornato.</string>
     <string name="plugin_update_failed">Impossibile verificare o installare l’aggiornamento. Addon attuale conservato.</string>
+    <string name="plugin_update_github_source">Release GitHub · non firmata, nome file corrispondente</string>
+    <string name="plugin_update_github_version">Release GitHub versione %1$d · non firmata</string>
+    <string name="plugin_update_github_auto_note">Considera affidabile Thecatt6/ARVIO-Local-Extensions e installa le release corrispondenti non firmate ogni giorno. SHA-256 verificato.</string>
+    <string name="update_error_no_release">Non è ancora disponibile una release pubblicata di ARVIO.</string>
 </resources>

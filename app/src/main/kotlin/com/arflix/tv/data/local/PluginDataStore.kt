@@ -19,6 +19,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import com.arflix.tv.domain.model.isLocalImport
+import com.arflix.tv.domain.model.canUseGitHubRelease
 import com.arflix.tv.core.plugin.LocalPluginUpdateProtocol
 import java.io.File
 import javax.inject.Inject
@@ -112,7 +113,7 @@ class PluginDataStore @Inject constructor(
             val scraperAdapter = moshi.adapter<List<ScraperInfo>>(scraperListType)
             val repos = prefs[repositoriesKey]?.let { repoAdapter.fromJson(it) } ?: emptyList()
             val current = prefs[scrapersKey]?.let { scraperAdapter.fromJson(it) } ?: emptyList()
-            require(repos.none { it.id == repo.id }) { "Plugin already imported" }
+            require(repos.none { it.id == repo.id || it.url == repo.url }) { "Plugin already imported" }
             prefs[repositoriesKey] = repoAdapter.toJson(repos + repo)
             prefs[scrapersKey] = scraperAdapter.toJson(current + scrapers)
         }
@@ -126,7 +127,8 @@ class PluginDataStore @Inject constructor(
             val scraperAdapter = moshi.adapter<List<ScraperInfo>>(scraperListType)
             val repos = prefs[repositoriesKey]?.let { repoAdapter.fromJson(it) }.orEmpty()
             val old = repos.singleOrNull { it.id == expected.id } ?: error("Plugin removed")
-            require(old.isLocalImport() && old.url == expected.url && old.localUpdate == expected.localUpdate)
+            require(old.isLocalImport() && old.url == expected.url && old.localUpdate == expected.localUpdate &&
+                old.githubReleaseId == expected.githubReleaseId && old.githubReleaseVersion == expected.githubReleaseVersion)
             require(!requireAuto || old.autoUpdateLocal) { "Automatic updates disabled" }
             val all = prefs[scrapersKey]?.let { scraperAdapter.fromJson(it) }.orEmpty()
             val merged = LocalPluginUpdateProtocol.mergeUpdatedScrapers(all, old.id, newScrapers)
@@ -141,7 +143,10 @@ class PluginDataStore @Inject constructor(
         store().edit { prefs ->
             val adapter = moshi.adapter<List<PluginRepository>>(repoListType)
             val repos = prefs[repositoriesKey]?.let { adapter.fromJson(it) }.orEmpty()
-            require(repos.any { it.id == repoId && it.isLocalImport() && it.localUpdate != null })
+            val scraperAdapter = moshi.adapter<List<ScraperInfo>>(scraperListType)
+            val scrapers = prefs[scrapersKey]?.let { scraperAdapter.fromJson(it) }.orEmpty()
+            require(repos.any { it.id == repoId && it.isLocalImport() &&
+                (it.localUpdate != null || it.canUseGitHubRelease(scrapers)) })
             prefs[repositoriesKey] = adapter.toJson(repos.map {
                 if (it.id == repoId) it.copy(autoUpdateLocal = enabled) else it
             })

@@ -1,5 +1,5 @@
 <resources>
-    <string name="plugin_update_title">Signed addon updates</string>
+    <string name="plugin_update_title">Local addon updates</string>
     <string name="plugin_update_version">Update version %1$d</string>
     <string name="plugin_update_check">Check &amp; install</string>
     <string name="plugin_update_checking">Checking…</string>
@@ -8,4 +8,8 @@
     <string name="plugin_update_done">Addon updated. Settings retained.</string>
     <string name="plugin_update_current">Addon is up to date.</string>
     <string name="plugin_update_failed">Update could not be verified or installed. Current addon retained.</string>
+    <string name="plugin_update_github_source">GitHub release · unsigned, matching file name</string>
+    <string name="plugin_update_github_version">GitHub release version %1$d · unsigned</string>
+    <string name="plugin_update_github_auto_note">Trust Thecatt6/ARVIO-Local-Extensions and install matching unsigned releases daily. SHA-256 checked.</string>
+    <string name="update_error_no_release">No published ARVIO release is available yet.</string>
 </resources>

@@ -38,9 +38,9 @@ class LocalPluginUpdateWorker(context: Context, params: WorkerParameters) : Coro
         fun schedule(context: Context) {
             if (!BuildConfig.FEATURE_PLUGINS_ENABLED) return
             val request = PeriodicWorkRequestBuilder<LocalPluginUpdateWorker>(24, TimeUnit.HOURS)
-                .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
+                .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.UNMETERED).setRequiresBatteryNotLow(true).build())
                 .build()
-            WorkManager.getInstance(context).enqueueUniquePeriodicWork(WORK_NAME, ExistingPeriodicWorkPolicy.KEEP, request)
+            WorkManager.getInstance(context).enqueueUniquePeriodicWork(WORK_NAME, ExistingPeriodicWorkPolicy.UPDATE, request)
         }
     }
 }

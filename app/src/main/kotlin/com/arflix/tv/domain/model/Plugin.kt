@@ -25,6 +25,13 @@ enum class RepositoryType {
 const val LOCAL_PLUGIN_PREFIX = "local-plugin:"
 fun PluginRepository.isLocalImport(): Boolean = url.startsWith(LOCAL_PLUGIN_PREFIX)
 
+/** Legacy single-JS imports did not store their original filename. */
+fun PluginRepository.canUseGitHubRelease(scrapers: List<ScraperInfo>): Boolean =
+    isLocalImport() && localUpdate == null && (localSourceFilename == null || localSourceFilename.endsWith(".js", true)) &&
+        scrapers.filter { it.repositoryId == id }.singleOrNull()?.let {
+            it.id == "$id:provider" && it.filename == "provider.js" && it.name == name
+        } == true
+
 /** The JS plugin type's stored name from earlier versions (kept for saved data). */
 const val LEGACY_JS_PLUGIN_NAME = "NU" + "VIO_JS"
 
@@ -50,7 +57,10 @@ data class PluginRepository(
     val type: RepositoryType = RepositoryType.JS_PLUGIN,
     val localUpdate: LocalPluginUpdateInfo? = null,
     val localUpdateFormat: String? = null,
-    val autoUpdateLocal: Boolean = false
+    val autoUpdateLocal: Boolean = false,
+    val localSourceFilename: String? = null,
+    val githubReleaseId: String? = null,
+    val githubReleaseVersion: Int? = null
 )
 
 /** Opt-in publisher identity from a trusted local package. Public key is hex DER/SPKI (P-256). */

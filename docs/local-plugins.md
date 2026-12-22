@@ -130,3 +130,46 @@ provider under Addons removes it from the active addon list but keeps the local 
 Resource-mode support is experimental until verified on Android. No website-specific
 adapter is bundled. Catalog order may sync like other catalog preferences, but
 local scripts must be installed independently on each device.
+
+## GitHub release channel (ARVIO-Local fork)
+
+The sideload build supports optional automatic updates for standalone unsigned
+JS packages matching the public release
+[Thecatt6/ARVIO-Local-Extensions](https://github.com/Thecatt6/ARVIO-Local-Extensions/releases/tag/extensions-latest).
+Import the individual JS from that release using its exact original filename.
+In Settings → Plugins → Local addon updates, select **Check & install** or turn
+on **Automatic updates** for each installed package you trust. Enabling the
+toggle verifies and binds the matching release asset before scheduling.
+This does not install new providers automatically. ZIPs and signed publishers
+do not use this channel.
+
+The fixed release manifest is fetched natively over HTTPS, and only GitHub's
+release CDN redirects are accepted. Each package is size and SHA-256 checked
+before staging; the version can never decrease after initial binding. Identity,
+enabled flags and saved scraper settings are retained. The feed is **not
+ECDSA-signed**: opting in trusts the GitHub repository and its maintainers,
+rather than an independent publisher key. On the first explicit check,
+a matching filename/contract can replace an older imported script whose
+original release version is not known. Avoid opting in for unrelated custom
+scripts with the same name. Automatic checks run approximately every 24h on
+unmetered network with sufficient battery. The repo must remain public;
+no credentials are embedded in the APK.
+
+## Publishing ARVIO APK updates manually
+
+The sideload app checks the latest stable release of
+https://github.com/Thecatt6/ARVIO (not the upstream repository). Android
+still requires user confirmation to install a downloaded APK.
+
+For each new version:
+1. Increase `versionCode` and `versionName` in `app/build.gradle.kts`.
+2. Build the sideload release APK, signed with the same key as the installed
+   app, retaining the application ID. Do not upload a debug or Play APK.
+3. On GitHub, create a release with a matching numeric tag (e.g. `v2.6.2`
+   for `versionName = "2.6.2"`) and attach the signed APK. Prefer a universal
+   APK, or explicit ABI names if supplying multiple builds.
+4. Publish as a stable release and mark it Latest, then check from the app.
+   No publishing workflow is required. If no release is published, a manual
+   check reports that no release is available yet.
+
+An APK with a different signature cannot update an existing installation.

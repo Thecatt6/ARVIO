@@ -13,6 +13,7 @@ import com.arflix.tv.domain.model.ExternalPluginEntry
 import com.arflix.tv.domain.model.LocalScraperResult
 import com.arflix.tv.domain.model.LOCAL_PLUGIN_PREFIX
 import com.arflix.tv.domain.model.isLocalImport
+import com.arflix.tv.domain.model.canUseGitHubRelease
 import com.arflix.tv.domain.model.PluginManifest
 import com.arflix.tv.domain.model.PluginRepository
 import com.arflix.tv.domain.model.RemotePluginInfo
@@ -322,6 +323,7 @@ class PluginManager @Inject constructor(
     private val localImportMutex = Mutex()
 
     private val localUpdateClient = LocalPluginUpdateClient()
+    private val githubReleaseClient = GitHubExtensionReleaseClient()
 
     private data class PreparedLocalPackage(
         val repo: PluginRepository,
@@ -358,7 +360,8 @@ class PluginManager @Inject constructor(
             id = repoId, name = manifest.name.take(100), url = LOCAL_PLUGIN_PREFIX + digest,
             description = manifest.description, lastUpdated = System.currentTimeMillis(),
             scraperCount = entries.size, localUpdate = manifest.update,
-            localUpdateFormat = format.takeIf { manifest.update != null }
+            localUpdateFormat = format.takeIf { manifest.update != null },
+            localSourceFilename = filename.take(105)
         )
         val scripts = entries.map { info ->
             require(info.id.matches(Regex("[A-Za-z0-9_-]{1,80}")))
@@ -388,7 +391,7 @@ class PluginManager @Inject constructor(
                     val prepared = prepareLocalPackage(filename, bytes)
                     val repos = dataStore.repositories.first()
                     val publisher = prepared.repo.localUpdate
-                    require(repos.none { it.id == prepared.repo.id || (publisher != null &&
+                    require(repos.none { it.id == prepared.repo.id || it.url == prepared.repo.url || (publisher != null &&
                         it.localUpdate?.id == publisher.id && it.localUpdate?.publicKey == publisher.publicKey) }) {
                         "Plugin already imported; use Check for updates"
                     }
@@ -408,19 +411,31 @@ class PluginManager @Inject constructor(
             }
         }
 
-    suspend fun setLocalAutoUpdate(repoId: String, enabled: Boolean) = dataStore.setLocalAutoUpdate(repoId, enabled)
+    suspend fun setLocalAutoUpdate(repoId: String, enabled: Boolean) {
+        if (enabled) {
+            val repo = dataStore.repositories.first().single { it.id == repoId }
+            // Explicit opt-in checks the fixed release and binds its identity before scheduling.
+            if (repo.localUpdate == null && repo.githubReleaseId == null) updateLocalPlugin(repoId).getOrThrow()
+        }
+        dataStore.setLocalAutoUpdate(repoId, enabled)
+    }
 
-    /** Check and install only a newer signed release from the original trusted publisher. */
+    /** Check either the original signed publisher or the explicitly chosen GitHub channel. */
     suspend fun updateLocalPlugin(repoId: String, automatic: Boolean = false): Result<Boolean> =
+        updateLocalPluginInternal(repoId, automatic, null)
+
+    private suspend fun updateLocalPluginInternal(repoId: String, automatic: Boolean,
+        sharedManifest: GitHubExtensionRelease.Manifest?): Result<Boolean> =
         withContext(Dispatchers.IO) {
             localImportMutex.withLock {
                 val staged = mutableSetOf<String>()
                 try {
                     val old = dataStore.repositories.first().singleOrNull { it.id == repoId } ?: error("Plugin removed")
                     require(old.isLocalImport())
-                    val info = old.localUpdate ?: error("No update feed")
-                    val format = old.localUpdateFormat ?: error("Unknown package format")
                     if (automatic && !old.autoUpdateLocal) return@withLock Result.success(false)
+                    val info = old.localUpdate
+                    if (info == null) return@withLock Result.success(updateGitHubExtension(old, automatic, staged, sharedManifest))
+                    val format = old.localUpdateFormat ?: error("Unknown package format")
                     val json = LocalPluginPackage.decode(localUpdateClient.fetch(info.feedUrl, LocalPluginUpdateProtocol.MAX_FEED_BYTES))
                     val release = LocalPluginUpdateProtocol.parseRelease(json)
                     LocalPluginUpdateProtocol.verifyRelease(info, format, release)
@@ -452,13 +467,72 @@ class PluginManager @Inject constructor(
             }
         }
 
+    /** Uses the same atomic staging/commit path, without changing signed publisher trust. */
+    private suspend fun updateGitHubExtension(old: PluginRepository, automatic: Boolean,
+                                              staged: MutableSet<String>,
+                                              sharedManifest: GitHubExtensionRelease.Manifest?): Boolean {
+        val current = dataStore.scrapers.first().filter { it.repositoryId == old.id }
+        require(old.canUseGitHubRelease(current)) { "Not a standalone GitHub extension" }
+        val previous = current.single()
+        var manifest = sharedManifest ?: githubReleaseClient.manifest()
+        var entry = GitHubExtensionRelease.entryFor(old, manifest)
+        fun validateContract(item: GitHubExtensionRelease.Entry) {
+            require(item.addonId == previous.localAddonManifest?.id &&
+                (item.contract == "handleResource") == (previous.localAddonManifest != null)) {
+                "Release addon contract changed"
+            }
+        }
+        validateContract(entry)
+        suspend fun recordCurrentRelease(): Boolean {
+            if (old.githubReleaseVersion != entry.version || old.githubReleaseId != entry.id) {
+                val replacement = old.copy(localSourceFilename = entry.fileName,
+                    githubReleaseId = entry.id, githubReleaseVersion = entry.version)
+                dataStore.commitLocalUpdate(old, replacement, current, automatic)
+            }
+            return false
+        }
+        if (entry.sha256 == previous.localCodeGeneration) return recordCurrentRelease()
+        val bytes = try {
+            githubReleaseClient.download(entry)
+        } catch (_: GitHubExtensionRelease.PackageMismatch) {
+            // Fixed tag assets may be in the middle of a publish. Refresh once.
+            manifest = githubReleaseClient.manifest()
+            entry = GitHubExtensionRelease.entryFor(old, manifest)
+            validateContract(entry)
+            if (entry.sha256 == previous.localCodeGeneration) return recordCurrentRelease()
+            githubReleaseClient.download(entry)
+        }
+        val prepared = prepareLocalPackage(entry.fileName, bytes, old.id)
+        require(prepared.repo.localUpdate == null) { "Release cannot change publisher trust" }
+        val (scraper, code) = prepared.scripts.single()
+        require(scraper.id == previous.id && scraper.localAddonManifest?.id == previous.localAddonManifest?.id)
+        PluginSettingsSchema.read(code)
+        val replacement = prepared.repo.copy(name = old.name, githubReleaseId = entry.id,
+            githubReleaseVersion = entry.version)
+        staged.add(scraper.id)
+        dataStore.stageLocalCode(scraper.id, scraper.localCodeGeneration!!, code)
+        dataStore.commitLocalUpdate(old, replacement, listOf(scraper.copy(name = previous.name,
+            version = entry.version.toString())), automatic)
+        return true
+    }
+
     suspend fun checkAutomaticLocalUpdates() {
         if (!dataStore.pluginsEnabled.first()) return
-        val repos = dataStore.repositories.first().filter { it.isLocalImport() && it.autoUpdateLocal && it.localUpdate != null }
-        for (repo in repos) {
-            updateLocalPlugin(repo.id, automatic = true).onFailure {
-                Log.w(TAG, "Local plugin update failed: ${it.javaClass.simpleName}")
+        val scrapers = dataStore.scrapers.first()
+        val repos = dataStore.repositories.first().filter { it.isLocalImport() && it.autoUpdateLocal &&
+            (it.localUpdate != null || (it.githubReleaseId != null && it.canUseGitHubRelease(scrapers))) }
+        val shared = if (repos.any { it.localUpdate == null }) withContext(Dispatchers.IO) {
+            try { githubReleaseClient.manifest() } catch (e: Exception) {
+                if (e is kotlinx.coroutines.CancellationException) throw e
+                Log.w(TAG, "GitHub extension feed unavailable: ${e.javaClass.simpleName}")
+                null
             }
+        } else null
+        for (repo in repos) {
+            if (repo.localUpdate == null && shared == null) continue
+            updateLocalPluginInternal(repo.id, automatic = true, sharedManifest = shared)
+                .onSuccess { if (it) Log.i(TAG, "Local addon updated: ${repo.name}") }
+                .onFailure { Log.w(TAG, "Local plugin update failed: ${it.javaClass.simpleName}") }
         }
     }
 
@@ -723,9 +797,10 @@ class PluginManager @Inject constructor(
             val repo = dataStore.repositories.first().find { it.id == repoId }
                 ?: return@withContext Result.failure(Exception("Repository not found"))
 
-            if (repo.isLocalImport()) return@withContext if (repo.localUpdate != null)
+            if (repo.isLocalImport()) return@withContext if (repo.localUpdate != null ||
+                repo.canUseGitHubRelease(dataStore.scrapers.first()))
                 updateLocalPlugin(repo.id).map { Unit }
-            else Result.failure(Exception("This local plugin has no signed update feed"))
+            else Result.failure(Exception("This local plugin has no update feed"))
             if (repo.type == RepositoryType.EXTERNAL_DEX) {
                 return@withContext refreshExternalRepository(repo)
             }
