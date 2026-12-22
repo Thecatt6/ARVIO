@@ -1398,6 +1398,9 @@ fun ArvioMobilePlayer(
             streams = uiState.streams,
             selectedStream = uiState.selectedStream,
             isSearching = uiState.isLoadingStreams || uiState.sourceSearchActive,
+            addonOrderedIds = uiState.addonOrderedIds,
+            installedPluginNames = uiState.installedPluginNames,
+            loadingPluginNames = uiState.loadingPluginNames,
             onSelectSource = onSelectSource,
             onClose = { showSourcesDrawer = false }
         )

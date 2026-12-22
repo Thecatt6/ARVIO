@@ -60,6 +60,8 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
@@ -70,6 +72,7 @@ import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.rounded.Bolt
@@ -92,7 +95,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
@@ -164,9 +169,13 @@ internal data class SourceAddonTab(
     val label: String,
 )
 
+internal fun pluginSourceTabId(scraperName: String): String =
+    "plugin_${scraperName.trim().lowercase(Locale.ROOT).replace(" ", "_")}"
+
 internal fun buildSourceAddonTabs(
     streams: List<StreamSource>,
     addonOrderedIds: List<String>,
+    installedPlugins: List<SourceAddonTab> = emptyList(),
 ): List<SourceAddonTab> {
     val baseNameById = LinkedHashMap<String, String>()
     streams.forEach { stream ->
@@ -177,6 +186,16 @@ internal fun buildSourceAddonTabs(
             .orEmpty()
             .ifBlank { stream.addonName.ifBlank { "Addon" } }
         baseNameById.putIfAbsent(sourceTabId(stream), baseName)
+    }
+    val existingLabels = baseNameById.values.mapTo(mutableSetOf()) { it.lowercase(Locale.ROOT) }
+    installedPlugins.forEach { plugin ->
+        val cleanLabel = plugin.label.trim()
+        if (cleanLabel.isNotEmpty() &&
+            !baseNameById.containsKey(plugin.id) &&
+            existingLabels.add(cleanLabel.lowercase(Locale.ROOT))
+        ) {
+            baseNameById[plugin.id] = cleanLabel
+        }
     }
 
     val nameCounts = baseNameById.values
@@ -213,6 +232,43 @@ internal fun buildSourceAddonTabs(
 
 internal fun sourceAddonTabKeys(tabs: List<SourceAddonTab>): List<String> =
     listOf("source_addon:all") + tabs.map { tab -> "source_addon:id:${tab.id}" }
+
+private val SOURCE_SEARCH_WHITESPACE = Regex("""\s+""")
+
+internal fun streamMatchesSourceSearch(stream: StreamSource, query: String): Boolean {
+    val trimmed = query.trim().lowercase(Locale.ROOT)
+    if (trimmed.isEmpty()) return true
+    val tokens = trimmed.split(SOURCE_SEARCH_WHITESPACE).filter { it.isNotEmpty() }
+    if (tokens.isEmpty()) return true
+    val haystack = buildString {
+        append(stream.source)
+        append(' ')
+        append(stream.addonName)
+        append(' ')
+        append(stream.addonId)
+        append(' ')
+        append(stream.quality)
+        append(' ')
+        append(stream.size)
+        stream.rawLabel?.let { append(' '); append(it) }
+        stream.description?.let { append(' '); append(it) }
+        stream.addonTitle?.let { append(' '); append(it) }
+        stream.behaviorHints?.filename?.let { append(' '); append(it) }
+        stream.behaviorHints?.provider?.let { append(' '); append(it) }
+        stream.behaviorHints?.sourceLabel?.let { append(' '); append(it) }
+        stream.behaviorHints?.language?.let { append(' '); append(it) }
+    }.lowercase(Locale.ROOT)
+    return tokens.all { haystack.contains(it) }
+}
+
+internal fun filterSourceStreams(
+    streams: List<StreamSource>,
+    selectedSourceId: String?,
+    query: String,
+): List<StreamSource> = streams.filter { stream ->
+    val matchesSource = selectedSourceId.isNullOrBlank() || sourceTabId(stream) == selectedSourceId
+    matchesSource && streamMatchesSourceSearch(stream, query)
+}
 
 internal fun sourceStreamRowKey(stream: StreamSource, occurrence: Int): String {
     val identity = listOf(sourceTabId(stream), stream.url.orEmpty(), stream.infoHash.orEmpty(),
@@ -296,6 +352,7 @@ fun StreamSelector(
     streamSearchStartTime: Long = 0L,
     pluginScrapersLoading: Boolean = false,
     loadingPluginNames: Set<String> = emptySet(),
+    installedPluginNames: List<String> = emptyList(),
     // The profile's audio language as a short code ("de"); null falls back to the app language.
     preferredAudioLanguage: String? = null,
     // The film or show title; its words never count as a source language ("The Italian Job").
@@ -410,12 +467,16 @@ fun StreamSelector(
     }
     var focusedTabIndex by remember { mutableIntStateOf(0) }
     var selectedTabIndex by remember { mutableIntStateOf(0) }
+    var selectedTabId by remember { mutableStateOf<String?>(null) }
+    var searchQuery by remember { mutableStateOf("") }
+    var searchFieldActive by remember { mutableStateOf(false) }
     var focusedFilterIndex by remember { mutableIntStateOf(0) }
     var selectedFilterIndex by remember { mutableIntStateOf(0) }
-    var focusZone by remember { mutableStateOf("streams") } // "streams" or "addons"
+    var focusZone by remember { mutableStateOf("streams") } // "streams", "addons", or "search"
     val listState = rememberLazyListState()
     val addonListState = rememberLazyListState()
     val focusRequester = remember { FocusRequester() }
+    val searchFocusRequester = remember { FocusRequester() }
     val pluginPrefix = stringResource(R.string.plugin_prefix)
 
     var elapsedSeconds by remember { mutableIntStateOf(0) }
@@ -435,6 +496,9 @@ fun StreamSelector(
             resetStreamFocus()
             focusedTabIndex = 0
             selectedTabIndex = 0
+            selectedTabId = null
+            searchQuery = ""
+            searchFieldActive = false
             focusedFilterIndex = 0
             selectedFilterIndex = 0
             focusZone = "streams"
@@ -447,12 +511,47 @@ fun StreamSelector(
         }
     }
 
+    LaunchedEffect(searchFieldActive) {
+        if (searchFieldActive) {
+            kotlinx.coroutines.delay(30)
+            runCatching { searchFocusRequester.requestFocus() }
+        }
+    }
+
     data class SourceFilter(val label: String)
     val sourceFilters = remember { listOf(SourceFilter("All")) }
 
-    // Build addon tabs using addonId so multiple instances of the same addon are shown separately.
-    val addonTabs = remember(streams, addonOrderedIds) {
-        buildSourceAddonTabs(streams, addonOrderedIds)
+    val installedPluginTabs = remember(installedPluginNames) {
+        installedPluginNames
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .distinctBy { it.lowercase(Locale.ROOT) }
+            .map { SourceAddonTab(id = pluginSourceTabId(it), label = it) }
+    }
+
+    // Build addon tabs using addonId so multiple instances of the same addon are shown separately,
+    // plus installed enabled plugins even if they are still searching or returned zero streams.
+    val addonTabs = remember(streams, addonOrderedIds, installedPluginTabs) {
+        buildSourceAddonTabs(streams, addonOrderedIds, installedPluginTabs)
+    }
+
+    // Keep the active extension locked by ID when progressive arrivals re-sort tabs.
+    LaunchedEffect(addonTabs, selectedTabId) {
+        val targetId = selectedTabId
+        if (targetId == null) {
+            if (selectedTabIndex != 0) selectedTabIndex = 0
+        } else {
+            val foundIndex = addonTabs.indexOfFirst { it.id == targetId }
+            if (foundIndex >= 0) {
+                val targetIndex = foundIndex + 1
+                if (selectedTabIndex != targetIndex) selectedTabIndex = targetIndex
+                if (focusedTabIndex != targetIndex && focusZone == "addons") focusedTabIndex = targetIndex
+            } else {
+                selectedTabId = null
+                selectedTabIndex = 0
+                focusedTabIndex = 0
+            }
+        }
     }
 
     // Tab labels: "All sources" + addon labels
@@ -524,23 +623,31 @@ fun StreamSelector(
         }
     }
 
-    // Filter streams by selected tab
+    // Filter streams by selected extension tab, filter chip, and search query
     val filteredPresentations = remember(
         orderedPresentations,
-        selectedTabIndex,
+        selectedTabId,
         selectedFilterIndex,
-        addonTabs
+        searchQuery
     ) {
         val selectedFilter = sourceFilters.getOrNull(selectedFilterIndex)?.label ?: "All"
-        val addonFiltered = if (selectedTabIndex == 0) {
+        val addonFiltered = if (selectedTabId.isNullOrBlank()) {
             orderedPresentations
         } else {
-            val selectedAddonId = addonTabs.getOrNull(selectedTabIndex - 1)?.id ?: ""
             orderedPresentations.filter {
-                sourceTabId(it.stream) == selectedAddonId
+                sourceTabId(it.stream) == selectedTabId
             }
         }
-        addonFiltered.filter { sourceFilterMatches(it, selectedFilter) }
+        addonFiltered.filter {
+            sourceFilterMatches(it, selectedFilter) && streamMatchesSourceSearch(it.stream, searchQuery)
+        }
+    }
+    val selectedTabLabel = remember(selectedTabId, addonTabs) {
+        selectedTabId?.let { id -> addonTabs.firstOrNull { it.id == id }?.label }
+    }
+    val selectedTabLoading = remember(selectedTabLabel, loadingPluginNames) {
+        !selectedTabLabel.isNullOrBlank() &&
+            loadingPluginNames.any { it.equals(selectedTabLabel, ignoreCase = true) }
     }
 
     // Group streams by addon for display
@@ -694,40 +801,64 @@ fun StreamSelector(
                         // current focus state, not the previous frame's derived index.
                         val navigationIndex = currentStreamFocusIndex()
 
-                        when (logicalKey) {
+                        if (searchFieldActive) {
+                            if (logicalKey == Key.Back || logicalKey == Key.Escape) {
+                                searchFieldActive = false
+                                focusZone = "search"
+                                runCatching { focusRequester.requestFocus() }
+                                true
+                            } else {
+                                false
+                            }
+                        } else when (logicalKey) {
                             Key.Back, Key.Escape -> {
                                 onClose()
                                 true
                             }
                             Key.DirectionUp -> {
-                                if (focusZone == "addons") {
-                                    if (focusedTabIndex > 0) {
-                                        focusedTabIndex--
-                                        selectedTabIndex = focusedTabIndex  // Immediately filter on focus
-                                        resetStreamFocus()
+                                when (focusZone) {
+                                    "addons" -> {
+                                        if (focusedTabIndex > 0) {
+                                            focusedTabIndex--
+                                            selectedTabIndex = focusedTabIndex
+                                            selectedTabId = if (focusedTabIndex == 0) null else addonTabs.getOrNull(focusedTabIndex - 1)?.id
+                                            resetStreamFocus()
+                                        }
                                     }
-                                } else {
-                                    if (navigationIndex > 0) {
-                                        focusStream(navigationIndex - 1)
+                                    "search" -> Unit
+                                    else -> {
+                                        if (navigationIndex > 0) {
+                                            focusStream(navigationIndex - 1)
+                                        } else {
+                                            focusZone = "search"
+                                        }
                                     }
                                 }
                                 true
                             }
                             Key.DirectionDown -> {
-                                if (focusZone == "addons") {
-                                    if (focusedTabIndex < tabLabels.size - 1) {
-                                        focusedTabIndex++
-                                        selectedTabIndex = focusedTabIndex  // Immediately filter on focus
+                                when (focusZone) {
+                                    "addons" -> {
+                                        if (focusedTabIndex < tabLabels.size - 1) {
+                                            focusedTabIndex++
+                                            selectedTabIndex = focusedTabIndex
+                                            selectedTabId = if (focusedTabIndex == 0) null else addonTabs.getOrNull(focusedTabIndex - 1)?.id
+                                            resetStreamFocus()
+                                        }
+                                    }
+                                    "search" -> {
+                                        focusZone = "streams"
                                         resetStreamFocus()
                                     }
-                                } else {
-                                    if (navigationIndex < flatStreams.size - 1) focusStream(navigationIndex + 1)
+                                    else -> {
+                                        if (navigationIndex < flatStreams.size - 1) focusStream(navigationIndex + 1)
+                                    }
                                 }
                                 true
                             }
                             Key.DirectionLeft -> {
-                                when {
-                                    focusZone == "addons" -> {
+                                when (focusZone) {
+                                    "addons" -> {
                                         focusZone = "streams"
                                         focusStream(navigationIndex)
                                     }
@@ -736,7 +867,7 @@ fun StreamSelector(
                             }
                             Key.DirectionRight -> {
                                 when {
-                                    focusZone == "streams" && tabLabels.size > 1 -> {
+                                    (focusZone == "streams" || focusZone == "search") && tabLabels.size > 1 -> {
                                         focusZone = "addons"
                                         focusedTabIndex = selectedTabIndex
                                     }
@@ -744,13 +875,19 @@ fun StreamSelector(
                                 true
                             }
                             Key.Enter, Key.DirectionCenter -> {
-                                if (focusZone == "addons") {
-                                    // Tab already selected on focus, just move to streams
-                                    focusZone = "streams"
-                                    resetStreamFocus()
-                                } else {
-                                    flatStreams.getOrNull(navigationIndex)?.let { stream ->
-                                        onSelect(stream)
+                                when (focusZone) {
+                                    "search" -> {
+                                        searchFieldActive = true
+                                    }
+                                    "addons" -> {
+                                        // Tab already selected on focus, just move to streams
+                                        focusZone = "streams"
+                                        resetStreamFocus()
+                                    }
+                                    else -> {
+                                        flatStreams.getOrNull(navigationIndex)?.let { stream ->
+                                            onSelect(stream)
+                                        }
                                     }
                                 }
                                 true
@@ -772,6 +909,24 @@ fun StreamSelector(
                     streamKeys = streamKeys,
                     selectedStream = selectedStream,
                     recentStream = recentStream,
+                    searchQuery = searchQuery,
+                    searchFocused = focusZone == "search" && !searchFieldActive,
+                    searchActive = searchFieldActive,
+                    searchFocusRequester = searchFocusRequester,
+                    onSearchQueryChange = {
+                        searchQuery = it
+                        resetStreamFocus()
+                    },
+                    onSearchActivate = {
+                        focusZone = "search"
+                        searchFieldActive = true
+                    },
+                    onSearchClear = {
+                        searchQuery = ""
+                        resetStreamFocus()
+                    },
+                    selectedTabLoading = selectedTabLoading,
+                    selectedTabLabel = selectedTabLabel,
                     sourceFilters = sourceFilters.map { it.label },
                     selectedFilterIndex = selectedFilterIndex,
                     focusedFilterIndex = focusedFilterIndex,
@@ -802,6 +957,7 @@ fun StreamSelector(
                     onAddonSelected = { index ->
                         selectedTabIndex = index
                         focusedTabIndex = index
+                        selectedTabId = if (index == 0) null else addonTabs.getOrNull(index - 1)?.id
                         resetStreamFocus()
                     },
                     onSelect = onSelect
@@ -859,7 +1015,27 @@ fun StreamSelector(
                         }
                     }
 
-                    // Horizontal scrollable tab row for addon filters
+                    // Free-text filter by file name, quality, or installed extension
+                    SourceSearchField(
+                        query = searchQuery,
+                        onQueryChange = {
+                            searchQuery = it
+                            resetStreamFocus()
+                        },
+                        onClear = {
+                            searchQuery = ""
+                            resetStreamFocus()
+                        },
+                        isActive = true,
+                        isFocused = false,
+                        focusRequester = searchFocusRequester,
+                        onActivate = {},
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 4.dp)
+                    )
+
+                    // Horizontal scrollable tab row for addon/extension filters
                     if (tabLabels.size > 1) {
                         Row(
                             modifier = Modifier
@@ -883,6 +1059,7 @@ fun StreamSelector(
                                         )
                                         .clickable {
                                             selectedTabIndex = index
+                                            selectedTabId = if (index == 0) null else addonTabs.getOrNull(index - 1)?.id
                                             resetStreamFocus()
                                         }
                                         .padding(horizontal = 14.dp, vertical = 6.dp)
@@ -971,6 +1148,17 @@ fun StreamSelector(
                                 }
                             }
                         }
+                    } else if (flatPresentations.isEmpty()) {
+                        SourceEmptyState(
+                            isLoading = selectedTabLoading,
+                            completedAddons = completedAddons,
+                            totalAddons = totalAddons,
+                            hasStreamingAddons = hasStreamingAddons,
+                            elapsedSeconds = elapsedSeconds,
+                            pluginScrapersLoading = selectedTabLoading,
+                            loadingPluginNames = if (selectedTabLoading && !selectedTabLabel.isNullOrBlank()) setOf(selectedTabLabel) else emptySet(),
+                            message = stringResource(R.string.stream_no_sources_match)
+                        )
                     } else {
                         LazyColumn(
                             state = mobileListState,
@@ -1004,6 +1192,88 @@ fun StreamSelector(
 
 @OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
+private fun SourceSearchField(
+    query: String,
+    onQueryChange: (String) -> Unit,
+    onClear: () -> Unit,
+    isActive: Boolean,
+    isFocused: Boolean,
+    focusRequester: FocusRequester,
+    onActivate: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val borderColor = when {
+        isActive && isFocused -> Color.White.copy(alpha = 0.7f)
+        isFocused -> Color.White.copy(alpha = 0.75f)
+        isActive -> OledBorder
+        else -> OledMutedBorder
+    }
+    Row(
+        modifier = modifier
+            .clip(RoundedCornerShape(10.dp))
+            .background(if (isFocused) OledPanelStrong else OledPanel)
+            .border(if (isFocused) 1.5.dp else 1.dp, borderColor, RoundedCornerShape(10.dp))
+            .clickable { onActivate() }
+            .padding(horizontal = 12.dp, vertical = 9.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Icon(
+            imageVector = Icons.Default.Search,
+            contentDescription = null,
+            tint = if (isFocused || query.isNotEmpty()) TextPrimary else OledMutedText,
+            modifier = Modifier.size(16.dp)
+        )
+        Box(modifier = Modifier.weight(1f)) {
+            if (query.isEmpty()) {
+                Text(
+                    text = stringResource(R.string.stream_search_hint),
+                    style = ArflixTypography.caption.copy(fontSize = 13.sp),
+                    color = OledMutedText,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            if (isActive) {
+                BasicTextField(
+                    value = query,
+                    onValueChange = onQueryChange,
+                    singleLine = true,
+                    textStyle = ArflixTypography.body.copy(
+                        color = TextPrimary,
+                        fontSize = 13.sp
+                    ),
+                    cursorBrush = SolidColor(TextPrimary),
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .focusRequester(focusRequester)
+                )
+            } else if (query.isNotEmpty()) {
+                Text(
+                    text = query,
+                    style = ArflixTypography.body.copy(fontSize = 13.sp),
+                    color = TextPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+        if (query.isNotEmpty()) {
+            Icon(
+                imageVector = Icons.Default.Close,
+                contentDescription = stringResource(R.string.close),
+                tint = OledMutedText,
+                modifier = Modifier
+                    .size(16.dp)
+                    .clickable { onClear() }
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalTvMaterial3Api::class)
+@Composable
 private fun OledSourceSelectorTv(
     showAddonStreamDetails: Boolean,
     title: String,
@@ -1014,6 +1284,15 @@ private fun OledSourceSelectorTv(
     streamKeys: List<String>,
     selectedStream: StreamSource?,
     recentStream: StreamSource?,
+    searchQuery: String,
+    searchFocused: Boolean,
+    searchActive: Boolean,
+    searchFocusRequester: FocusRequester,
+    onSearchQueryChange: (String) -> Unit,
+    onSearchActivate: () -> Unit,
+    onSearchClear: () -> Unit,
+    selectedTabLoading: Boolean,
+    selectedTabLabel: String?,
     sourceFilters: List<String>,
     selectedFilterIndex: Int,
     focusedFilterIndex: Int,
@@ -1127,6 +1406,19 @@ private fun OledSourceSelectorTv(
 
             Spacer(modifier = Modifier.height(12.dp))
 
+            SourceSearchField(
+                query = searchQuery,
+                onQueryChange = onSearchQueryChange,
+                onClear = onSearchClear,
+                isActive = searchActive,
+                isFocused = searchFocused,
+                focusRequester = searchFocusRequester,
+                onActivate = onSearchActivate,
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            Spacer(modifier = Modifier.height(10.dp))
+
             if (sourceFilters.size > 1) {
                 Row(
                     modifier = Modifier
@@ -1159,10 +1451,13 @@ private fun OledSourceSelectorTv(
                     loadingPluginNames = loadingPluginNames
                 )
                 flatPresentations.isEmpty() -> SourceEmptyState(
-                    isLoading = false,
+                    isLoading = selectedTabLoading,
                     completedAddons = completedAddons,
                     totalAddons = totalAddons,
                     hasStreamingAddons = hasStreamingAddons,
+                    elapsedSeconds = elapsedSeconds,
+                    pluginScrapersLoading = selectedTabLoading,
+                    loadingPluginNames = if (selectedTabLoading && !selectedTabLabel.isNullOrBlank()) setOf(selectedTabLabel) else emptySet(),
                     message = stringResource(R.string.stream_no_sources_match)
                 )
                 else -> BoxWithConstraints(modifier = Modifier.fillMaxSize()) {

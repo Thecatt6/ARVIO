@@ -126,6 +126,7 @@ data class DetailsUiState(
     val streamSearchStartTime: Long = 0L,
     val pluginScrapersLoading: Boolean = false,
     val loadingPluginNames: Set<String> = emptySet(),
+    val installedPluginNames: List<String> = emptyList(),
     val completedAddons: Int = 0,
     val totalAddons: Int = 0,
     /** The "Search Telegram" source row (Telegram setting "only search when clicking"). */
@@ -2475,7 +2476,9 @@ class DetailsViewModel @Inject constructor(
                     subtitles = emptyList(),
                     addonOrderedIds = unifiedOrderedIds,
                     streamSearchStartTime = System.currentTimeMillis(),
-                    pluginScrapersLoading = false
+                    pluginScrapersLoading = false,
+                    loadingPluginNames = emptySet(),
+                    installedPluginNames = emptyList()
                 )
 
                 if (requestMediaType == MediaType.MOVIE) {
@@ -2588,17 +2591,28 @@ class DetailsViewModel @Inject constructor(
                 var pluginScraperJob: kotlinx.coroutines.Job? = null
                 val pluginsEnabled = !isYouTubeVideo && streamIntegrationRepository.isIntegrationEnabled(StreamIntegrationType.PLUGINS)
                 if (pluginsEnabled) {
+                    val pluginMediaType = if (requestMediaType == MediaType.MOVIE) "movie" else "tv"
+                    val allowedPluginIds = streamIntegrationRepository.enabledProviderIds(StreamIntegrationType.PLUGINS)
+                    val installedPluginNames = runCatching {
+                        pluginManager.enabledScrapers.first()
+                            .filter { it.localAddonManifest == null && it.supportsType(pluginMediaType) }
+                            .filter { "plugin_repo:${it.repositoryId?.takeIf(String::isNotBlank) ?: "default"}" in allowedPluginIds }
+                            .map { it.name.trim() }
+                            .filter { it.isNotEmpty() }
+                            .distinctBy { it.lowercase() }
+                    }.getOrDefault(emptyList())
+                    if (!isCurrentRequest()) return@launch
+                    _uiState.value = _uiState.value.copy(installedPluginNames = installedPluginNames)
                     pluginScraperJob = viewModelScope.launch {
                     try {
                         _uiState.value = _uiState.value.copy(pluginScrapersLoading = true)
                         val tmdbIdStr = requestMediaId.toString()
-                        val pluginMediaType = if (requestMediaType == MediaType.MOVIE) "movie" else "tv"
                         pluginManager.executeScrapersStreaming(
                             tmdbId = tmdbIdStr,
                             mediaType = pluginMediaType,
                             season = if (requestMediaType != MediaType.MOVIE) (canonicalSeason ?: 1) else null,
                             episode = if (requestMediaType != MediaType.MOVIE) (canonicalEpisode ?: 1) else null,
-                            allowedProviderIds = streamIntegrationRepository.enabledProviderIds(StreamIntegrationType.PLUGINS)
+                            allowedProviderIds = allowedPluginIds
                         ).collect { pair ->
                             val scraperInfo = pair.first
                             val results: List<LocalScraperResult>? = pair.second

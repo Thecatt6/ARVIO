@@ -74,6 +74,59 @@ class StreamSelectorIdentityTest {
         assertThat(sourceStreamRowKey(one.copy(fileIdx = 1), 0)).isNotEqualTo(sourceStreamRowKey(one, 0))
     }
 
+    @Test
+    fun installedPluginsAppearAsTabsWithoutDuplicatingReturnedSources() {
+        val fprimeStream = StreamSource(
+            source = "Movie 2160p",
+            addonName = "Fprime",
+            addonId = "plugin_fprime",
+            quality = "4K",
+            size = "",
+        )
+        val tabs = buildSourceAddonTabs(
+            streams = listOf(fprimeStream),
+            addonOrderedIds = emptyList(),
+            installedPlugins = listOf(
+                SourceAddonTab(id = pluginSourceTabId("Fprime"), label = "Fprime"),
+                SourceAddonTab(id = pluginSourceTabId("Streaming Community"), label = "Streaming Community"),
+            ),
+        )
+
+        assertThat(tabs.map { it.id })
+            .containsExactly("plugin_fprime", "plugin_streaming_community")
+            .inOrder()
+        assertThat(tabs.map { it.label })
+            .containsExactly("Fprime", "Streaming Community")
+            .inOrder()
+    }
+
+    @Test
+    fun sourceSearchAndExtensionFilterMatchMultiTokenMetadata() {
+        val fprime4k = StreamSource(
+            source = "Anime S01E02 Aurora",
+            addonName = "Fprime",
+            addonId = "plugin_fprime",
+            quality = "2160p",
+            size = "",
+            rawLabel = "Fprime 4K ITA"
+        )
+        val sc1080 = StreamSource(
+            source = "Anime S01E02 VixSrc",
+            addonName = "StreamingCommunity",
+            addonId = "plugin_streamingcommunity",
+            quality = "1080p",
+            size = ""
+        )
+
+        assertThat(streamMatchesSourceSearch(fprime4k, "")).isTrue()
+        assertThat(streamMatchesSourceSearch(fprime4k, "fprime 4k ita")).isTrue()
+        assertThat(streamMatchesSourceSearch(fprime4k, "vixsrc")).isFalse()
+        assertThat(filterSourceStreams(listOf(fprime4k, sc1080), "plugin_streamingcommunity", "s01e02"))
+            .containsExactly(sc1080)
+        assertThat(filterSourceStreams(listOf(fprime4k, sc1080), null, "anime 2160p"))
+            .containsExactly(fprime4k)
+    }
+
     private fun stream(addonId: String) = StreamSource(
         source = "source",
         addonName = "Stravo - TorBox",

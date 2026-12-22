@@ -119,10 +119,35 @@ class PlayerSourceDiscoveryTest {
 
     @Test fun pluginHeadersAndIdentitySurviveConversion() {
         val headers = mapOf("Referer" to "https://example.com/player", "User-Agent" to "ExamplePlayer")
-        val converted = LocalScraperResult("Movie", url = "https://example.com/stream", provider = "My Plugin", headers = headers)
-            .toStreamSource()
+        val converted = LocalScraperResult(
+            title = "Movie",
+            url = "https://example.com/stream",
+            language = "  it  ",
+            provider = "My Plugin",
+            headers = headers
+        ).toStreamSource()
         assertEquals(headers, converted.behaviorHints?.proxyHeaders?.request)
+        assertEquals("it", converted.behaviorHints?.language)
         assertEquals("plugin_my_plugin", converted.addonId)
+    }
+
+    @Test fun pluginLanguageSurvivesConversionWithoutHeadersAndIgnoresBlanks() {
+        val withLanguageOnly = LocalScraperResult(
+            title = "Movie",
+            url = "https://example.com/stream",
+            language = "Italian",
+            provider = "Fprime"
+        ).toStreamSource()
+        assertEquals("Italian", withLanguageOnly.behaviorHints?.language)
+        assertNull(withLanguageOnly.behaviorHints?.proxyHeaders)
+
+        val withBlankLanguage = LocalScraperResult(
+            title = "Movie",
+            url = "https://example.com/stream",
+            language = "   ",
+            provider = "Fprime"
+        ).toStreamSource()
+        assertNull(withBlankLanguage.behaviorHints)
     }
 
     @Test fun completedEmptySearchCannotStayOnLoadingScreen() {

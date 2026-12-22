@@ -219,4 +219,5 @@
     <string name="home_billboard_watch">Guarda</string>
     <string name="addon_public_guide">Guida per i canali degli add-on</string>
     <string name="addon_public_guide_desc">Compila la guida TV dei canali degli add-on che non ne hanno una, da una guida pubblica gratuita del loro paese. Le tue guide hanno sempre la precedenza.</string>
+    <string name="stream_search_hint">Filtra per file, qualità o estensione</string>
 </resources>
