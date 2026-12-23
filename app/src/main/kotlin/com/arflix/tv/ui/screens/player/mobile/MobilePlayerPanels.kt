@@ -84,9 +84,20 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.input.ImeAction
+import com.arflix.tv.ui.components.SourceAddonTab
+import com.arflix.tv.ui.components.buildSourceAddonTabs
+import com.arflix.tv.ui.components.filterSourceStreams
+import com.arflix.tv.ui.components.pluginSourceTabId
 import kotlin.math.abs
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Slider
@@ -303,8 +314,21 @@ fun MobileSourcesDrawer(
     onSelectSource: (StreamSource) -> Unit,
     onClose: () -> Unit,
     modifier: Modifier = Modifier,
-    isSearching: Boolean = false
+    isSearching: Boolean = false,
+    addonOrderedIds: List<String> = emptyList(),
+    installedPluginNames: List<String> = emptyList(),
+    loadingPluginNames: Set<String> = emptySet()
 ) {
+    var searchQuery by remember { mutableStateOf("") }
+    var selectedSourceId by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(visible) {
+        if (visible) {
+            searchQuery = ""
+            selectedSourceId = null
+        }
+    }
+
     AnimatedVisibility(
         visible = visible,
         enter = slideInHorizontally(tween(300)) { it },
@@ -366,6 +390,156 @@ fun MobileSourcesDrawer(
                     if (streams.isEmpty() && selectedStream != null) listOf(selectedStream)
                     else streams
                 }
+                val installedPluginTabs = remember(installedPluginNames) {
+                    installedPluginNames
+                        .map { it.trim() }
+                        .filter { it.isNotEmpty() }
+                        .distinctBy { it.lowercase() }
+                        .map { SourceAddonTab(id = pluginSourceTabId(it), label = it) }
+                }
+                val sourceTabs = remember(effectiveStreams, addonOrderedIds, installedPluginTabs) {
+                    buildSourceAddonTabs(effectiveStreams, addonOrderedIds, installedPluginTabs)
+                }
+                val activeSourceId = remember(selectedSourceId, sourceTabs) {
+                    selectedSourceId?.takeIf { id -> sourceTabs.any { it.id == id } }
+                }
+                val activeSourceLabel = remember(activeSourceId, sourceTabs) {
+                    activeSourceId?.let { id -> sourceTabs.firstOrNull { it.id == id }?.label }
+                }
+                val activeSourceLoading = remember(activeSourceLabel, loadingPluginNames) {
+                    !activeSourceLabel.isNullOrBlank() &&
+                        loadingPluginNames.any { it.equals(activeSourceLabel, ignoreCase = true) }
+                }
+                val filteredStreams = remember(effectiveStreams, activeSourceId, searchQuery) {
+                    filterSourceStreams(effectiveStreams, activeSourceId, searchQuery)
+                }
+
+                // Search bar for files/quality/extensions
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 4.dp)
+                        .clip(MobilePlayerTokens.ShapeCard)
+                        .background(Color.White.copy(alpha = 0.07f))
+                        .border(1.dp, Color.White.copy(alpha = 0.12f), MobilePlayerTokens.ShapeCard)
+                        .padding(horizontal = 12.dp, vertical = 9.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Search,
+                        contentDescription = null,
+                        tint = if (searchQuery.isNotEmpty()) MobilePlayerTokens.InkPrimary else MobilePlayerTokens.InkTertiary,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Box(modifier = Modifier.weight(1f)) {
+                        if (searchQuery.isEmpty()) {
+                            Text(
+                                text = stringResource(R.string.stream_search_hint),
+                                color = MobilePlayerTokens.InkTertiary,
+                                fontSize = 12.5.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        BasicTextField(
+                            value = searchQuery,
+                            onValueChange = { searchQuery = it },
+                            singleLine = true,
+                            textStyle = TextStyle(
+                                color = MobilePlayerTokens.InkPrimary,
+                                fontSize = 12.5.sp
+                            ),
+                            cursorBrush = SolidColor(MobilePlayerTokens.InkPrimary),
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                    if (searchQuery.isNotEmpty()) {
+                        Icon(
+                            imageVector = Icons.Default.Close,
+                            contentDescription = stringResource(R.string.close),
+                            tint = MobilePlayerTokens.InkSecondary,
+                            modifier = Modifier
+                                .size(16.dp)
+                                .clickable { searchQuery = "" }
+                        )
+                    }
+                }
+
+                // Extension / source filter chips
+                if (sourceTabs.isNotEmpty()) {
+                    val allSourcesLabel = stringResource(R.string.stream_tab_all_sources)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        val allSelected = activeSourceId == null
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(
+                                    if (allSelected) Color.White.copy(alpha = 0.22f)
+                                    else Color.White.copy(alpha = 0.07f)
+                                )
+                                .border(
+                                    1.dp,
+                                    if (allSelected) Color.White.copy(alpha = 0.45f) else Color.White.copy(alpha = 0.1f),
+                                    RoundedCornerShape(14.dp)
+                                )
+                                .clickable { selectedSourceId = null }
+                                .padding(horizontal = 11.dp, vertical = 5.dp)
+                        ) {
+                            Text(
+                                text = allSourcesLabel,
+                                color = if (allSelected) MobilePlayerTokens.InkPrimary else MobilePlayerTokens.InkSecondary,
+                                fontSize = 11.5.sp,
+                                fontWeight = if (allSelected) FontWeight.SemiBold else FontWeight.Normal,
+                                maxLines = 1
+                            )
+                        }
+                        sourceTabs.forEach { tab ->
+                            val isSelected = tab.id == activeSourceId
+                            val isTabLoading = loadingPluginNames.any { it.equals(tab.label, ignoreCase = true) }
+                            Row(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(
+                                        if (isSelected) Color.White.copy(alpha = 0.22f)
+                                        else Color.White.copy(alpha = 0.07f)
+                                    )
+                                    .border(
+                                        1.dp,
+                                        if (isSelected) Color.White.copy(alpha = 0.45f) else Color.White.copy(alpha = 0.1f),
+                                        RoundedCornerShape(14.dp)
+                                    )
+                                    .clickable { selectedSourceId = tab.id }
+                                    .padding(horizontal = 11.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                if (isTabLoading) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(10.dp),
+                                        strokeWidth = 1.5.dp,
+                                        color = MobilePlayerTokens.InkSecondary
+                                    )
+                                }
+                                Text(
+                                    text = tab.label,
+                                    color = if (isSelected) MobilePlayerTokens.InkPrimary else MobilePlayerTokens.InkSecondary,
+                                    fontSize = 11.5.sp,
+                                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                    }
+                }
 
                 if (effectiveStreams.isEmpty()) {
                     Box(
@@ -381,6 +555,39 @@ fun MobileSourcesDrawer(
                             textAlign = TextAlign.Center
                         )
                     }
+                } else if (filteredStreams.isEmpty()) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(24.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            if (activeSourceLoading) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(20.dp),
+                                    strokeWidth = 2.dp,
+                                    color = MobilePlayerTokens.InkSecondary
+                                )
+                                Text(
+                                    text = stringResource(R.string.plugins_loading, activeSourceLabel.orEmpty()),
+                                    color = MobilePlayerTokens.InkSecondary,
+                                    fontSize = 13.sp,
+                                    textAlign = TextAlign.Center
+                                )
+                            } else {
+                                Text(
+                                    text = stringResource(R.string.stream_no_sources_match),
+                                    color = MobilePlayerTokens.InkTertiary,
+                                    fontSize = 13.sp,
+                                    textAlign = TextAlign.Center
+                                )
+                            }
+                        }
+                    }
                 } else {
                     // Sources list
                     LazyColumn(
@@ -389,7 +596,7 @@ fun MobileSourcesDrawer(
                             .padding(horizontal = 10.dp, vertical = 4.dp),
                         verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        itemsIndexed(effectiveStreams, key = { index, stream -> "${index}_${stream.addonId}_${stream.url}" }) { _, stream ->
+                        itemsIndexed(filteredStreams, key = { index, stream -> "${index}_${stream.addonId}_${stream.url}" }) { _, stream ->
                             val isActive = selectedStream?.url == stream.url
                             SourceRow(
                                 stream = stream,

@@ -570,6 +570,8 @@ fun ArvioTvPlayer(
             recentSource = uiState.recentSource,
             isLoading = uiState.isLoadingStreams,
             pluginScrapersLoading = uiState.sourceSearchActive,
+            loadingPluginNames = uiState.loadingPluginNames,
+            installedPluginNames = uiState.installedPluginNames,
             hasStreamingAddons = !uiState.isSetupError,
             addonOrderedIds = uiState.addonOrderedIds,
             title = uiState.title,

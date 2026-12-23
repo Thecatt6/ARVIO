@@ -1159,6 +1159,7 @@ fun DetailsScreen(
             streamSearchStartTime = uiState.streamSearchStartTime,
             pluginScrapersLoading = uiState.pluginScrapersLoading,
             loadingPluginNames = uiState.loadingPluginNames,
+            installedPluginNames = uiState.installedPluginNames,
             preferredAudioLanguage = uiState.preferredAudioLanguage,
             mediaTitle = uiState.item?.title.orEmpty(),
             onFocusedStream = { stream ->

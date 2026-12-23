@@ -1,0 +1,166 @@
+name: Manual Build APK
+
+on:
+  workflow_dispatch:
+    inputs:
+      flavor:
+        description: "App flavor to build"
+        type: choice
+        options:
+          - sideload
+          - play
+        default: sideload
+      build_type:
+        description: "Build type (release requires repository API secrets; signs with debug key if no keystore secrets are set)"
+        type: choice
+        options:
+          - debug
+          - release
+        default: debug
+      run_tests:
+        description: "Run sideload debug unit tests before assembling (only applies to sideload flavor)"
+        type: boolean
+        default: false
+      include_x86_abis:
+        description: "Include x86/x86_64 ABIs (for emulators)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: manual-build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build ${{ inputs.flavor }} ${{ inputs.build_type }} APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Set up Java
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "17"
+          cache: gradle
+
+      - name: Prepare build configuration
+        env:
+          APP_ANON_KEY: ${{ secrets.APP_ANON_KEY }}
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+          SUPABASE_PUBLISHABLE_KEY: ${{ secrets.SUPABASE_PUBLISHABLE_KEY }}
+          GOOGLE_WEB_CLIENT_ID: ${{ secrets.GOOGLE_WEB_CLIENT_ID }}
+          TMDB_API_KEY: ${{ secrets.TMDB_API_KEY }}
+          TRAKT_CLIENT_ID: ${{ secrets.TRAKT_CLIENT_ID }}
+          TRAKT_CLIENT_SECRET: ${{ secrets.TRAKT_CLIENT_SECRET }}
+          MDBLIST_CLIENT_ID: ${{ secrets.MDBLIST_CLIENT_ID }}
+          TELEGRAM_API_ID: ${{ secrets.TELEGRAM_API_ID }}
+          TELEGRAM_API_HASH: ${{ secrets.TELEGRAM_API_HASH }}
+        run: |
+          python3 - <<'PY'
+          import os
+          from pathlib import Path
+
+          keys = [
+              "APP_ANON_KEY",
+              "SUPABASE_URL",
+              "SUPABASE_ANON_KEY",
+              "SUPABASE_PUBLISHABLE_KEY",
+              "GOOGLE_WEB_CLIENT_ID",
+              "TMDB_API_KEY",
+              "TRAKT_CLIENT_ID",
+              "TRAKT_CLIENT_SECRET",
+              "MDBLIST_CLIENT_ID",
+              "TELEGRAM_API_ID",
+              "TELEGRAM_API_HASH",
+          ]
+          overrides = {k: os.environ[k].strip() for k in keys if os.environ.get(k, "").strip()}
+          lines = Path("secrets.defaults.properties").read_text(encoding="utf-8").splitlines()
+          written = set()
+          out = []
+          for line in lines:
+              stripped = line.strip()
+              if stripped and not stripped.startswith("#") and "=" in line:
+                  key = line.split("=", 1)[0].strip()
+                  if key in overrides:
+                      out.append(f"{key}={overrides[key]}")
+                      written.add(key)
+                      continue
+              out.append(line)
+          for key in keys:
+              if key in overrides and key not in written:
+                  out.append(f"{key}={overrides[key]}")
+          Path("secrets.properties").write_text("\n".join(out) + "\n", encoding="utf-8")
+          PY
+
+      - name: Prepare release signing (if configured)
+        if: inputs.build_type == 'release'
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          if [ -n "$KEYSTORE_BASE64" ] && [ -n "$KEYSTORE_PASSWORD" ] && [ -n "$KEY_ALIAS" ] && [ -n "$KEY_PASSWORD" ]; then
+            keystore_path="$RUNNER_TEMP/arvio-release.keystore"
+            printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$keystore_path"
+            {
+              printf 'storeFile=%s\n' "$keystore_path"
+              printf 'storePassword=%s\n' "$KEYSTORE_PASSWORD"
+              printf 'keyAlias=%s\n' "$KEY_ALIAS"
+              printf 'keyPassword=%s\n' "$KEY_PASSWORD"
+            } > keystore.properties
+            echo "Release signing configured."
+          else
+            echo "Release keystore secrets not set; Gradle will fall back to debug signing."
+          fi
+
+      - name: Run sideload debug unit tests
+        if: inputs.run_tests && inputs.flavor == 'sideload'
+        run: ./gradlew testSideloadDebugUnitTest --no-daemon
+
+      - name: Build APK
+        env:
+          FLAVOR: ${{ inputs.flavor }}
+          BUILD_TYPE: ${{ inputs.build_type }}
+          INCLUDE_X86_ABIS: ${{ inputs.include_x86_abis }}
+        run: |
+          case "${FLAVOR}:${BUILD_TYPE}" in
+            sideload:debug)
+              gradle_args=(":app:assembleSideloadDebug")
+              ;;
+            sideload:release)
+              gradle_args=(":app:assembleSideloadRelease" "-x" "uploadCrashlyticsMappingFileSideloadRelease")
+              ;;
+            play:debug)
+              gradle_args=(":app:assemblePlayDebug")
+              ;;
+            play:release)
+              gradle_args=(":app:assemblePlayRelease" "-x" "uploadCrashlyticsMappingFilePlayRelease")
+              ;;
+            *)
+              echo "Unsupported flavor/build_type combination: ${FLAVOR}:${BUILD_TYPE}" >&2
+              exit 1
+              ;;
+          esac
+
+          if [ "$INCLUDE_X86_ABIS" = "true" ]; then
+            gradle_args+=("-PincludeX86Abis=true")
+          fi
+
+          ./gradlew "${gradle_args[@]}" --no-daemon
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: arvio-${{ inputs.flavor }}-${{ inputs.build_type }}-${{ github.run_id }}
+          path: app/build/outputs/apk/${{ inputs.flavor }}/${{ inputs.build_type }}/*.apk
+          if-no-files-found: error
+          retention-days: 14

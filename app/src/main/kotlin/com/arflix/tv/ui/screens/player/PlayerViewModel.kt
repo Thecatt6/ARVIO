@@ -190,6 +190,8 @@ data class PlayerUiState(
     val posterUrl: String? = null,
     val streams: List<StreamSource> = emptyList(),
     val addonOrderedIds: List<String> = emptyList(),
+    val installedPluginNames: List<String> = emptyList(),
+    val loadingPluginNames: Set<String> = emptySet(),
     val subtitles: List<Subtitle> = emptyList(),
     val selectedStream: StreamSource? = null,
     val selectedStreamUrl: String? = null,
@@ -1272,6 +1274,8 @@ class PlayerViewModel @Inject constructor(
                     ?: cachedItem?.image?.takeIf { it.isNotBlank() },
                 logoUrl = cachedLogoUrl,
                 addonOrderedIds = orderedAddonIds,
+                installedPluginNames = emptyList(),
+                loadingPluginNames = emptySet(),
                 preferredAudioLanguage = preferredAudioLanguage,
                 sourceBadgeLanguage = resolveSourceBadgeLanguage(),
                 preferredSubtitleLang = preferredSub,
@@ -1653,6 +1657,26 @@ class PlayerViewModel @Inject constructor(
                 val searchMode = streamIntegrationRepository.getSearchMode()
                 val isSequential = searchMode == StreamSearchMode.SEQUENTIAL
                 autoplayCollectionStartMs = System.currentTimeMillis()
+                val pluginsEnabled = !isYouTubeVideo() && streamIntegrationRepository.isIntegrationEnabled(StreamIntegrationType.PLUGINS)
+                val allowedPluginIds = if (pluginsEnabled) {
+                    streamIntegrationRepository.enabledProviderIds(StreamIntegrationType.PLUGINS)
+                } else {
+                    emptySet()
+                }
+                val installedPluginNames = if (pluginsEnabled) {
+                    val pluginMediaType = if (mediaType == MediaType.MOVIE) "movie" else "tv"
+                    runCatching {
+                        pluginManager.enabledScrapers.first()
+                            .filter { it.localAddonManifest == null && it.supportsType(pluginMediaType) }
+                            .filter { "plugin_repo:${it.repositoryId?.takeIf(String::isNotBlank) ?: "default"}" in allowedPluginIds }
+                            .map { it.name.trim() }
+                            .filter { it.isNotEmpty() }
+                            .distinctBy { it.lowercase() }
+                    }.getOrDefault(emptyList())
+                } else {
+                    emptyList()
+                }
+                _uiState.update { it.copy(installedPluginNames = installedPluginNames) }
 
                 if (!isSequential) {
                     homeServerAppendJob?.cancel()
@@ -1796,13 +1820,24 @@ class PlayerViewModel @Inject constructor(
                                                 season = seasonNumber,
                                                 episode = episodeNumber,
                                                 allowedProviderIds = setOf(providerItem.id)
-                                            ).collect { (_, results) ->
+                                            ).collect { (scraperInfo, results) ->
+                                                _uiState.update { current ->
+                                                    current.copy(
+                                                        loadingPluginNames = if (results == null) {
+                                                            current.loadingPluginNames + scraperInfo.name
+                                                        } else {
+                                                            current.loadingPluginNames - scraperInfo.name
+                                                        }
+                                                    )
+                                                }
                                                 if (results != null) {
                                                     pluginStreams.addAll(results.map { it.toStreamSource() })
                                                 }
                                             }
                                         } catch (e: Exception) {
                                             if (e is kotlinx.coroutines.CancellationException) throw e
+                                        } finally {
+                                            _uiState.update { it.copy(loadingPluginNames = emptySet()) }
                                         }
                                     }
                                     pluginStreams
@@ -1948,16 +1983,24 @@ class PlayerViewModel @Inject constructor(
                 var sourceEmptyReported = false
 
                 var pluginSearchStarted = false
-                val pluginsEnabled = !isYouTubeVideo() && streamIntegrationRepository.isIntegrationEnabled(StreamIntegrationType.PLUGINS)
                 val pluginBatches = if (pluginsEnabled) {
                     pluginManager.executeScrapersStreaming(
                         tmdbId = mediaId.toString(),
                         mediaType = if (mediaType == MediaType.MOVIE) "movie" else "tv",
                         season = seasonNumber,
                         episode = episodeNumber,
-                        allowedProviderIds = streamIntegrationRepository.enabledProviderIds(StreamIntegrationType.PLUGINS)
-                    ).map { (_, results) ->
+                        allowedProviderIds = allowedPluginIds
+                    ).map { (scraperInfo, results) ->
                         pluginSearchStarted = true
+                        _uiState.update { current ->
+                            current.copy(
+                                loadingPluginNames = if (results == null) {
+                                    current.loadingPluginNames + scraperInfo.name
+                                } else {
+                                    current.loadingPluginNames - scraperInfo.name
+                                }
+                            )
+                        }
                         results.orEmpty().map { it.toStreamSource() }
                     }
                 } else {
@@ -2071,6 +2114,7 @@ class PlayerViewModel @Inject constructor(
                 }
 
                 primaryStreamResolutionFinal = true
+                _uiState.update { it.copy(loadingPluginNames = emptySet()) }
                 // The addon/plugin search is over. Home Server / IPTV may still bring the recent
                 // source or a higher-quality copy; if not, finish waiting or pick immediately.
                 val supplementalStillLoading =
