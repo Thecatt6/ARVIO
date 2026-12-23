@@ -4,6 +4,7 @@ import android.content.Context
 import com.arflix.tv.data.api.AniSkipApi
 import com.arflix.tv.data.api.ArmApi
 import com.arflix.tv.data.api.IntroDbApi
+import com.arflix.tv.data.api.IntroHaterApi
 import com.arflix.tv.data.api.StreamApi
 import com.arflix.tv.data.api.SupabaseApi
 import com.arflix.tv.data.api.TmdbApi
@@ -215,7 +216,7 @@ object AppModule {
         return com.arflix.tv.data.api.LocalResourceStreamApi(remote) { url, resource -> plugins.get().localAddonResource(url, resource) }
     }
 
-    // Skip intro providers (IntroDB + AniSkip + ARM).
+    // Skip intro providers (IntroDB + AniSkip + ARM + IntroHater).
 
     @Provides
     @Singleton
@@ -272,6 +273,18 @@ object AppModule {
     @JvmStatic
     fun provideArmApi(@Named("arm") retrofit: Retrofit): ArmApi {
         return retrofit.create(ArmApi::class.java)
+    }
+
+    @Provides
+    @Singleton
+    @JvmStatic
+    fun provideIntroHaterApi(okHttpClient: OkHttpClient): IntroHaterApi {
+        return Retrofit.Builder()
+            .baseUrl("https://introhater.com/api/v1/")
+            .client(okHttpClient)
+            .addConverterFactory(GsonConverterFactory.create())
+            .build()
+            .create(IntroHaterApi::class.java)
     }
 
     @Provides
