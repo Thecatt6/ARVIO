@@ -2,6 +2,7 @@ package com.arflix.tv.ui.screens.player
 
 import com.arflix.tv.data.model.StreamSource
 import com.arflix.tv.data.repository.ProgressiveStreamResult
+import com.arflix.tv.data.repository.TorrentIds
 import com.arflix.tv.data.repository.toStreamSource
 import com.arflix.tv.domain.model.LocalScraperResult
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -148,6 +149,59 @@ class PlayerSourceDiscoveryTest {
             provider = "Fprime"
         ).toStreamSource()
         assertNull(withBlankLanguage.behaviorHints)
+    }
+
+    @Test fun pluginTorrentWithoutUrlPreservesMetadataAndTrackers() {
+        val hash = "0123456789ABCDEF0123456789ABCDEF01234567"
+        val converted = LocalScraperResult(
+            title = "Movie 2160p",
+            provider = "TorrentExt",
+            quality = "4K",
+            size = "12.4 GB",
+            language = "it",
+            seeders = 42,
+            peers = 7,
+            infoHash = "urn:btih:$hash",
+            fileIdx = 2,
+            sources = listOf(
+                "tracker:udp://tracker.opentrackr.org:1337/announce",
+                "udp://tracker.opentrackr.org:1337/announce",
+                "invalid://ignored"
+            ),
+            filename = "Movie.2160p.mkv",
+            description = "Remux"
+        ).toStreamSource()
+
+        assertNull(converted.url)
+        assertEquals(hash.lowercase(), converted.infoHash)
+        assertEquals(2, converted.fileIdx)
+        assertEquals(listOf("udp://tracker.opentrackr.org:1337/announce"), converted.sources)
+        assertEquals("Movie.2160p.mkv", converted.behaviorHints?.filename)
+        assertEquals("it", converted.behaviorHints?.language)
+        assertEquals("Remux\nSeeders: 42 · Leechers: 7", converted.description)
+        assertTrue(TorrentIds.isTorrentStream(converted))
+    }
+
+    @Test fun torrentHelpersNormalizeHashesDetectStreamsAndMergeTrackers() {
+        val hash = "0123456789abcdef0123456789abcdef01234567"
+        assertEquals(hash, TorrentIds.normalizeBtihHash("urn:btih:${hash.uppercase()}"))
+        assertNull(TorrentIds.normalizeBtihHash("not-a-hash"))
+
+        assertTrue(TorrentIds.isTorrentStream(stream("torrent-file").copy(url = "https://example.com/a.torrent?token=1")))
+        assertTrue(TorrentIds.isTorrentStream(stream("bare-hash").copy(url = hash)))
+        assertTrue(TorrentIds.isTorrentStream(stream("hash-only").copy(url = null, infoHash = hash)))
+        assertFalse(TorrentIds.isTorrentStream(stream("http").copy(url = "https://example.com/video.mp4")))
+
+        val baseMagnet = "magnet:?xt=urn:btih:$hash&tr=udp%3A%2F%2Ftracker.one%3A80%2Fannounce"
+        val merged = TorrentIds.appendTrackersToMagnet(
+            baseMagnet,
+            listOf(
+                "tracker:udp://tracker.one:80/announce",
+                "udp://tracker.two:1337/announce"
+            )
+        )
+        assertEquals(1, merged.split("tracker.one").size - 1)
+        assertEquals(1, merged.split("tracker.two").size - 1)
     }
 
     @Test fun completedEmptySearchCannotStayOnLoadingScreen() {

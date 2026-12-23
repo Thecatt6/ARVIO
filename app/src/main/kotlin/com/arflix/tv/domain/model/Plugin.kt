@@ -152,7 +152,7 @@ data class ScraperInfo(
 data class LocalScraperResult(
     val title: String,
     val name: String? = null,
-    val url: String,
+    val url: String = "",
     val quality: String? = null,
     val size: String? = null,
     val language: String? = null,
@@ -161,7 +161,11 @@ data class LocalScraperResult(
     val seeders: Int? = null,
     val peers: Int? = null,
     val infoHash: String? = null,
-    val headers: Map<String, String>? = null
+    val headers: Map<String, String>? = null,
+    val fileIdx: Int? = null,
+    val sources: List<String> = emptyList(),
+    val filename: String? = null,
+    val description: String? = null
 )
 
 /**

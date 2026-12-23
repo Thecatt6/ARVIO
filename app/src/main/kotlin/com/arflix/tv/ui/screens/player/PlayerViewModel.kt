@@ -1034,6 +1034,7 @@ class PlayerViewModel @Inject constructor(
         audioSyncInstance = null
         // Closes a Jellyfin/Emby session the player's own closing save did not reach.
         homeServerSessionReporter?.onStopped(lastKnownPositionMs.takeIf { it > 0L })
+        releaseActiveTorrServerStream()
         super.onCleared()
     }
 
@@ -1104,6 +1105,7 @@ class PlayerViewModel @Inject constructor(
         // finish on this new session and select/restore a stale subtitle or poison the match cache
         // (its stream cache key resolves to the new stream). Same-VM path only, e.g. play-next.
         cancelFindBestMatch("loadMedia (new title)")
+        releaseActiveTorrServerStream()
         vodAppendJob?.cancel()
         homeServerAppendJob?.cancel()
         autoplaySelectionJob?.cancel()
@@ -1831,7 +1833,14 @@ class PlayerViewModel @Inject constructor(
                                                     )
                                                 }
                                                 if (results != null) {
-                                                    pluginStreams.addAll(results.map { it.toStreamSource() })
+                                                    val mapped = results.map { it.toStreamSource() }
+                                                    pluginStreams.addAll(
+                                                        if (com.arflix.tv.p2p.P2pSettings.isEnabled) {
+                                                            mapped
+                                                        } else {
+                                                            mapped.filterNot(com.arflix.tv.data.repository.TorrentIds::isTorrentStream)
+                                                        }
+                                                    )
                                                 }
                                             }
                                         } catch (e: Exception) {
@@ -2001,7 +2010,12 @@ class PlayerViewModel @Inject constructor(
                                 }
                             )
                         }
-                        results.orEmpty().map { it.toStreamSource() }
+                        val mapped = results.orEmpty().map { it.toStreamSource() }
+                        if (com.arflix.tv.p2p.P2pSettings.isEnabled) {
+                            mapped
+                        } else {
+                            mapped.filterNot(com.arflix.tv.data.repository.TorrentIds::isTorrentStream)
+                        }
                     }
                 } else {
                     emptyFlow()
@@ -3652,8 +3666,7 @@ class PlayerViewModel @Inject constructor(
             val resolveMs = System.currentTimeMillis() - selectionStartMs
             val url = resolvedStream.url
             if (url.isNullOrBlank()) {
-                val isP2p = !stream.infoHash.isNullOrBlank() ||
-                    (stream.url?.trim()?.startsWith("magnet:", ignoreCase = true) == true)
+                val isP2p = com.arflix.tv.data.repository.TorrentIds.isTorrentStream(stream)
                 AppLogger.recordException(
                     throwable = IllegalStateException("Selected stream has no playable URL"),
                     context = playbackDiagnosticContext(
@@ -3767,6 +3780,16 @@ class PlayerViewModel @Inject constructor(
                 isSetupError = false
             )
             preparedStream = resolvedStream
+            releaseActiveTorrServerStream(keepUrl = url)
+            if (url.contains("link=", ignoreCase = true) &&
+                (url.contains("/stream", ignoreCase = true) || url.contains("/torrent/play", ignoreCase = true))
+            ) {
+                activeTorrServerUrl = url
+                activeTorrServerInfoHash = resolvedStream.infoHash
+            } else {
+                activeTorrServerUrl = null
+                activeTorrServerInfoHash = null
+            }
             prefetchSubtitleIndex(onlyForAutoScan = true)
             audioSyncOnStream()
 
@@ -9089,6 +9112,18 @@ class PlayerViewModel @Inject constructor(
     private var autoplayTopTierFirstSeenElapsedMs: Long? = null
     private var autoplayLatestStreams: List<StreamSource> = emptyList()
     private var lastTopPrewarmKey: String = ""
+    private var activeTorrServerUrl: String? = null
+    private var activeTorrServerInfoHash: String? = null
+
+    private fun releaseActiveTorrServerStream(keepUrl: String? = null) {
+        val prevUrl = activeTorrServerUrl
+        val prevHash = activeTorrServerInfoHash
+        if (prevUrl != null && prevUrl != keepUrl) {
+            streamRepository.dropTorrServerStreamAsync(prevUrl, prevHash)
+            activeTorrServerUrl = null
+            activeTorrServerInfoHash = null
+        }
+    }
 
     private fun canStartAutoplay(): Boolean = _uiState.value.selectedStream == null &&
         _uiState.value.selectedStreamUrl.isNullOrBlank() && streamSelectionJob?.isActive != true

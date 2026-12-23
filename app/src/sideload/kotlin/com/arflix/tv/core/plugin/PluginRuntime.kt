@@ -11,6 +11,7 @@ import okhttp3.Dns
 import com.google.gson.Gson
 import com.google.gson.GsonBuilder
 import com.arflix.tv.BuildConfig
+import com.arflix.tv.data.repository.TorrentIds
 import com.arflix.tv.domain.model.LocalScraperResult
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -1346,49 +1347,86 @@ class PluginRuntime @Inject constructor() {
         """.trimIndent()
     }
 
-    private fun parseJsonResults(json: String): List<LocalScraperResult> {
-        return try {
-            val listType = object : com.google.gson.reflect.TypeToken<List<Map<String, Any?>>>() {}.type
-            val results: List<Map<String, Any?>>? = gson.fromJson(json, listType)
-            results?.mapNotNull { item ->
-                // Handle URL - could be string or object with url property
-                val urlValue = item["url"]
-                val url = when (urlValue) {
-                    is String -> urlValue.takeIf { it.isNotBlank() && !it.contains("[object") }
-                    is Map<*, *> -> (urlValue["url"] as? String)?.takeIf { it.isNotBlank() }
-                    else -> null
-                } ?: return@mapNotNull null
+    private fun parseJsonResults(json: String): List<LocalScraperResult> =
+        parseLocalScraperResults(json, gson)
+}
 
-                // Parse headers if present
-                val headersValue = item["headers"]
-                val headers: Map<String, String>? = when (headersValue) {
-                    is Map<*, *> -> headersValue.entries
-                        .filter { it.key is String && it.value is String }
-                        .associate { (it.key as String) to (it.value as String) }
-                        .takeIf { it.isNotEmpty() }
-                    else -> null
-                }
+private fun parseNonNegativeInt(value: Any?): Int? = when (value) {
+    is Number -> value.toDouble()
+        .takeIf { it.isFinite() && it >= 0.0 && it <= Int.MAX_VALUE.toDouble() && it % 1.0 == 0.0 }
+        ?.toInt()
+    is String -> value.trim().toIntOrNull()?.takeIf { it >= 0 }
+    else -> null
+}
 
-                LocalScraperResult(
-                    title = item["title"]?.toString()?.takeIf { !it.contains("[object") }
-                        ?: item["name"]?.toString()?.takeIf { !it.contains("[object") }
-                        ?: "Unknown",
-                    name = item["name"]?.toString()?.takeIf { !it.contains("[object") },
-                    url = url,
-                    quality = item["quality"]?.toString()?.takeIf { !it.contains("[object") },
-                    size = item["size"]?.toString()?.takeIf { !it.contains("[object") },
-                    language = item["language"]?.toString()?.takeIf { !it.contains("[object") },
-                    provider = item["provider"]?.toString()?.takeIf { !it.contains("[object") },
-                    type = item["type"]?.toString()?.takeIf { !it.contains("[object") },
-                    seeders = (item["seeders"] as? Number)?.toInt(),
-                    peers = (item["peers"] as? Number)?.toInt(),
-                    infoHash = item["infoHash"]?.toString()?.takeIf { !it.contains("[object") },
-                    headers = headers
-                )
-            }?.filter { it.url.isNotBlank() } ?: emptyList()
-        } catch (e: Exception) {
-            Log.e(TAG, "Failed to parse results: ${e.message}")
-            emptyList()
-        }
+private fun parseStringList(value: Any?): List<String> = when (value) {
+    is List<*> -> value.mapNotNull { (it as? String)?.trim()?.takeIf(String::isNotEmpty) }
+    else -> emptyList()
+}
+
+internal fun parseLocalScraperResults(json: String, gson: Gson = Gson()): List<LocalScraperResult> {
+    return try {
+        val listType = object : com.google.gson.reflect.TypeToken<List<Map<String, Any?>>>() {}.type
+        val results: List<Map<String, Any?>>? = gson.fromJson(json, listType)
+        results?.mapNotNull { item ->
+            // Handle URL - could be string or object with url property; torrent items may omit url if infoHash is present.
+            val urlValue = item["url"]
+            val url = when (urlValue) {
+                is String -> urlValue.trim().takeIf { it.isNotEmpty() && !it.contains("[object") }
+                is Map<*, *> -> (urlValue["url"] as? String)?.trim()?.takeIf { it.isNotEmpty() && !it.contains("[object") }
+                else -> null
+            }
+
+            val rawInfoHash = item["infoHash"]?.toString()?.takeIf { !it.contains("[object") }
+            val infoHash = TorrentIds.normalizeBtihHash(rawInfoHash) ?: TorrentIds.btihFromMagnet(url)
+
+            if (url == null && infoHash == null) return@mapNotNull null
+
+            // Parse headers if present
+            val headersValue = item["headers"]
+            val headers: Map<String, String>? = when (headersValue) {
+                is Map<*, *> -> headersValue.entries
+                    .filter { it.key is String && it.value is String }
+                    .associate { (it.key as String) to (it.value as String) }
+                    .takeIf { it.isNotEmpty() }
+                else -> null
+            }
+
+            val behaviorHintsMap = item["behaviorHints"] as? Map<*, *>
+            val filename = (item["filename"] as? String ?: behaviorHintsMap?.get("filename") as? String)
+                ?.trim()
+                ?.takeIf { it.isNotEmpty() && !it.contains("[object") }
+            val description = (item["description"] as? String)
+                ?.trim()
+                ?.takeIf { it.isNotEmpty() && !it.contains("[object") }
+            val sources = TorrentIds.extractTrackers(
+                parseStringList(item["sources"]) + parseStringList(item["trackers"])
+            )
+
+            LocalScraperResult(
+                title = item["title"]?.toString()?.takeIf { !it.contains("[object") }
+                    ?: item["name"]?.toString()?.takeIf { !it.contains("[object") }
+                    ?: filename
+                    ?: "Unknown",
+                name = item["name"]?.toString()?.takeIf { !it.contains("[object") },
+                url = url.orEmpty(),
+                quality = item["quality"]?.toString()?.takeIf { !it.contains("[object") },
+                size = item["size"]?.toString()?.takeIf { !it.contains("[object") },
+                language = item["language"]?.toString()?.takeIf { !it.contains("[object") },
+                provider = item["provider"]?.toString()?.takeIf { !it.contains("[object") },
+                type = item["type"]?.toString()?.takeIf { !it.contains("[object") },
+                seeders = parseNonNegativeInt(item["seeders"]),
+                peers = parseNonNegativeInt(item["peers"]),
+                infoHash = infoHash,
+                headers = headers,
+                fileIdx = parseNonNegativeInt(item["fileIdx"] ?: item["fileIndex"]),
+                sources = sources,
+                filename = filename,
+                description = description
+            )
+        } ?: emptyList()
+    } catch (e: Exception) {
+        Log.e(TAG, "Failed to parse results: ${e.message}")
+        emptyList()
     }
 }

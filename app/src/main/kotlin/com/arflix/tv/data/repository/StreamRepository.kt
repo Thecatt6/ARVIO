@@ -4186,15 +4186,7 @@ class StreamRepository @Inject constructor(
     // longer on a cold DHT), so P2P sources get a much longer budget than HTTP ones.
     private val TORRENT_RESOLUTION_TIMEOUT_MS = 75_000L
 
-    private fun isTorrentStream(stream: StreamSource): Boolean {
-        val url = stream.url?.trim().orEmpty()
-        if (url.startsWith("magnet:", ignoreCase = true)) return true
-        if (url.isBlank() && !stream.infoHash.isNullOrBlank()) return true
-        val bare = url.removePrefix("urn:btih:").removePrefix("btih:")
-        if (bare.matches(Regex("^([0-9a-fA-F]{40}|[A-Za-z2-7]{32})$"))) return true
-        return (url.startsWith("http://", true) || url.startsWith("https://", true)) &&
-            url.substringBefore('?').endsWith(".torrent", ignoreCase = true)
-    }
+    private fun isTorrentStream(stream: StreamSource): Boolean = TorrentIds.isTorrentStream(stream)
     private val STREAM_PREWARM_TTL_MS = 90_000L
     private val STREAM_PREWARM_EPHEMERAL_TTL_MS = 25_000L
     private val STREAM_PREWARM_NETWORK_TIMEOUT_MS = 700L
@@ -4771,8 +4763,12 @@ class StreamRepository @Inject constructor(
             url.substringBefore('?').endsWith(".torrent", ignoreCase = true)
         if (isMagnet || isTorrentFile || bareHash != null || (url.isBlank() && !stream.infoHash.isNullOrBlank())) {
             val link = when {
-                isMagnet || isTorrentFile -> url
-                bareHash != null -> "magnet:?xt=urn:btih:${bareHash.lowercase()}"
+                isMagnet -> TorrentIds.appendTrackersToMagnet(url, stream.sources)
+                isTorrentFile -> url
+                bareHash != null -> TorrentIds.appendTrackersToMagnet(
+                    "magnet:?xt=urn:btih:${bareHash.lowercase()}",
+                    stream.sources
+                )
                 else -> buildMagnetForStream(stream) ?: return null
             }
             return resolveTorrentViaTorrServer(stream, link)
@@ -5052,31 +5048,14 @@ class StreamRepository @Inject constructor(
     }
 
     private fun buildMagnetForStream(stream: StreamSource): String? {
-        val infoHash = stream.infoHash?.trim().orEmpty()
-        if (infoHash.isBlank()) return null
-
-        // Stremio addons usually provide raw 40-char hex infoHash.
-        val cleanHash = infoHash.lowercase().removePrefix("urn:btih:").removePrefix("btih:")
-        if (cleanHash.isBlank()) return null
+        val cleanHash = TorrentIds.normalizeBtihHash(stream.infoHash) ?: return null
 
         val dn = (stream.behaviorHints?.filename?.trim().takeUnless { it.isNullOrBlank() }
             ?: stream.source.trim().takeUnless { it.isNullOrBlank() }
             ?: "video")
 
-        val trackers = stream.sources
-            .map { it.trim() }
-            .filter { it.isNotBlank() }
-            .map { it.removePrefix("tracker:").trim() }
-            .filter { it.startsWith("http://", true) || it.startsWith("https://", true) || it.startsWith("udp://", true) }
-            .distinct()
-
-        val sb = StringBuilder()
-        sb.append("magnet:?xt=urn:btih:").append(cleanHash)
-        sb.append("&dn=").append(URLEncoder.encode(dn, "UTF-8"))
-        trackers.forEach { tr ->
-            sb.append("&tr=").append(URLEncoder.encode(tr, "UTF-8"))
-        }
-        return sb.toString()
+        val base = "magnet:?xt=urn:btih:$cleanHash&dn=${URLEncoder.encode(dn, "UTF-8")}"
+        return TorrentIds.appendTrackersToMagnet(base, stream.sources)
     }
 
     private fun normalizeTorrServerBaseUrl(raw: String): String {
@@ -5127,6 +5106,39 @@ class StreamRepository @Inject constructor(
                 )
             }
         }.getOrNull()
+    }
+
+    /**
+     * Releases an active TorrServer playback session ("action":"drop") so cache/peers are
+     * freed when leaving or switching streams, without removing entries from a shared server.
+     * Only acts on TorrServer stream URLs carrying a `link=` parameter and a valid btih hash.
+     */
+    fun dropTorrServerStreamAsync(playUrl: String?, infoHash: String? = null) {
+        if (!com.arflix.tv.p2p.P2pSettings.isEnabled) return
+        val uri = playUrl?.let { runCatching { android.net.Uri.parse(it) }.getOrNull() } ?: return
+        val scheme = uri.scheme?.lowercase(Locale.US) ?: return
+        val authority = uri.encodedAuthority?.takeIf { it.isNotBlank() } ?: return
+        if (scheme != "http" && scheme != "https") return
+        val path = uri.path.orEmpty()
+        if (!path.contains("/stream", ignoreCase = true) && !path.contains("/torrent/play", ignoreCase = true)) return
+        val link = runCatching { uri.getQueryParameter("link") }.getOrNull()?.trim().orEmpty()
+        if (link.isBlank()) return
+        val hash = TorrentIds.btihFromMagnet(link)
+            ?: TorrentIds.normalizeBtihHash(link)
+            ?: TorrentIds.normalizeBtihHash(infoHash)
+            ?: return
+        val base = "$scheme://$authority"
+        repositoryScope.launch {
+            val client = okHttpClient.newBuilder()
+                .callTimeout(3, TimeUnit.SECONDS)
+                .connectTimeout(1500, TimeUnit.MILLISECONDS)
+                .build()
+            val body = """{"action":"drop","hash":"$hash"}"""
+                .toRequestBody("application/json".toMediaType())
+            runCatching {
+                client.newCall(Request.Builder().url("$base/torrents").post(body).build()).execute().use { }
+            }
+        }
     }
 
     /** True when a TorrServer answers on the configured URL or 127.0.0.1:8090. */

@@ -1215,7 +1215,23 @@ class PluginManager @Inject constructor(
                 val streamId = if (catalog.type == "series") meta?.videos?.firstOrNull()?.id else contentId
                 val streams = if (streamId != null && manifest.resources.any { it.name == "stream" }) {
                     gson.fromJson(localAddonResource("$base/stream/${catalog.type}/${segment(streamId)}.json", "stream"), com.arflix.tv.data.api.StremioStreamResponse::class.java).streams.orEmpty()
-                        .mapNotNull { stream -> stream.url?.let { url -> LocalScraperResult(stream.title ?: stream.name.orEmpty(), stream.name, url, provider = scraper.name) } }
+                        .mapNotNull { stream ->
+                            val cleanUrl = stream.url?.trim().orEmpty()
+                            val cleanHash = com.arflix.tv.data.repository.TorrentIds.normalizeBtihHash(stream.infoHash)
+                                ?: com.arflix.tv.data.repository.TorrentIds.btihFromMagnet(cleanUrl)
+                            if (cleanUrl.isBlank() && cleanHash == null) return@mapNotNull null
+                            LocalScraperResult(
+                                title = stream.title ?: stream.name.orEmpty(),
+                                name = stream.name,
+                                url = cleanUrl,
+                                provider = scraper.name,
+                                infoHash = cleanHash,
+                                fileIdx = stream.fileIdx?.takeIf { it >= 0 },
+                                sources = stream.sources?.let { com.arflix.tv.data.repository.TorrentIds.extractTrackers(it) }.orEmpty(),
+                                filename = stream.behaviorHints?.filename,
+                                description = stream.description
+                            )
+                        }
                 } else emptyList()
                 diagnostics.addStep("Result: ${streams.size} streams")
                 Result.success(streams to diagnostics)
