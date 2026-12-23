@@ -1,5 +1,6 @@
 package com.arflix.tv.ui.screens.player
 
+import com.arflix.tv.ui.components.keepsOwnStreamOrder
 import com.arflix.tv.ui.screens.player.preview.SEEK_THUMBNAILS_AVAILABLE
 import com.arflix.tv.ui.screens.player.preview.SEEK_THUMBNAILS_PREF
 import android.content.Context
@@ -369,7 +370,8 @@ class PlayerViewModel @Inject constructor(
     private val recentPlayedSourceRepository: RecentPlayedSourceRepository,
     private val kidsContentFilter: KidsContentFilter,
     val idleReturnCoordinator: com.arflix.tv.data.repository.IdleReturnCoordinator,
-    private val homeServerSessionReporter: com.arflix.tv.data.repository.HomeServerSessionReporter? = null
+    private val homeServerSessionReporter: com.arflix.tv.data.repository.HomeServerSessionReporter? = null,
+    private val offlineDownloadManager: com.arflix.tv.data.download.OfflineDownloadManager? = null
 ) : ViewModel() {
 
     /** Whether the active profile may play this title; always true outside a kids profile. */
@@ -385,6 +387,11 @@ class PlayerViewModel @Inject constructor(
         },
         clock = Clock.systemDefaultZone(),
     )
+
+    // Non-null while playing a downloaded file. Offline playback never touches the network:
+    // no source discovery, no subtitle addons, no skip-intro lookup — everything comes from the
+    // OfflineDownload record and its sidecar files.
+    private var currentOfflineDownloadId: String? = null
 
     private var currentMediaType: MediaType = MediaType.MOVIE
     private var currentMediaId: Int = 0
@@ -1055,8 +1062,10 @@ class PlayerViewModel @Inject constructor(
         isLiveStreamPlayback: Boolean = false,
         forceRefresh: Boolean = false,
         airDate: String? = null,
-        providedIptvSourceId: String? = null
+        providedIptvSourceId: String? = null,
+        offlineDownloadId: String? = null
     ) {
+        currentOfflineDownloadId = offlineDownloadId?.takeIf { it.isNotBlank() }
         currentAirDate = airDate
         currentProvidedStreamUrl = providedStreamUrl
         currentProvidedIptvSourceId = providedIptvSourceId
@@ -1312,6 +1321,89 @@ class PlayerViewModel @Inject constructor(
                 subtitlePreloadComplete = normalizeLanguage(preferredSub).isBlank()
             )
 
+            // ---- Offline playback -------------------------------------------------------
+            // A downloaded title is fully self-contained: local video file + sidecar subtitle
+            // files + a locally stored resume position. Take an early exit here so none of the
+            // network work below (source discovery, subtitle addons, skip intro, cloud sync)
+            // is even attempted — with no connectivity those all just burn timeouts.
+            val offlineId = currentOfflineDownloadId
+            if (offlineId != null) {
+                val record = offlineDownloadManager?.get(offlineId)
+                val localUri = record?.videoUri
+                if (record == null || localUri == null || !record.isPlayable) {
+                    _uiState.value = _uiState.value.copy(
+                        isLoading = false,
+                        isLoadingStreams = false,
+                        sourceSearchActive = false,
+                        subtitlePreloadComplete = true,
+                        error = PlayerMessage.Res(R.string.downloads_error_missing)
+                    )
+                    return@launch
+                }
+
+                val localSubtitles = record.subtitles
+                    .filter { it.exists }
+                    .map { sub ->
+                        Subtitle(
+                            id = sub.id,
+                            url = sub.fileUri,
+                            lang = sub.lang,
+                            label = sub.label,
+                            provider = sub.provider
+                        )
+                    }
+                val localStream = StreamSource(
+                    source = record.sourceLabel.ifBlank { record.title },
+                    addonName = record.sourceLabel,
+                    addonId = record.addonId,
+                    quality = record.quality,
+                    size = "",
+                    sizeBytes = record.totalBytes.takeIf { it > 0L },
+                    url = localUri
+                )
+
+                currentImdbId = record.imdbId
+                currentItemTitle = record.title
+                currentEpisodeTitle = record.episodeTitle
+                // Every AI subtitle path (translation, hearing scan, best-match) calls out to a
+                // remote model, so they cannot work here. Left on, AI auto-select would grab the
+                // preferred-language slot and leave the user with a track that never renders,
+                // instead of one of the sidecars that were downloaded for exactly this moment.
+                aiSubtitleEnabled = false
+                aiSubtitleAutoSelect = false
+                aiFindBestMatchFirst = false
+
+                _uiState.value = _uiState.value.copy(
+                    isLoading = false,
+                    isLoadingStreams = false,
+                    sourceSearchActive = false,
+                    title = record.title,
+                    episodeTitle = record.episodeTitle,
+                    overview = record.overview.takeIf { it.isNotBlank() },
+                    releaseYear = record.year.takeIf { it.isNotBlank() },
+                    backdropUrl = record.backdropUrl,
+                    posterUrl = record.posterUrl,
+                    logoUrl = record.logoUrl,
+                    streams = listOf(localStream),
+                    selectedStream = localStream,
+                    selectedStreamUrl = localUri,
+                    subtitles = localSubtitles,
+                    // Side-load every saved sidecar into the initial MediaItem: they are local
+                    // files, so reading them all at prepare is free, and switching between them
+                    // afterwards is a pure track override.
+                    preloadedSubtitles = localSubtitles,
+                    subtitlePreloadEnabled = localSubtitles.isNotEmpty(),
+                    subtitlePreloadComplete = true,
+                    savedPosition = record.resumePositionMs,
+                    // The next episode almost certainly is not downloaded, and auto-advancing
+                    // into it offline would land on a source-search error screen.
+                    autoPlayNext = false,
+                    error = null
+                )
+                scheduleSubtitleSelection(currentOriginalLanguage)
+                return@launch
+            }
+
             val providedIsMagnet = providedStreamUrl?.startsWith("magnet:", ignoreCase = true) == true
             // The source as the details screen listed it, with its format hints and siblings.
             // Kept for this player's own reloads (retry, busy IPTV account) of the same URL.
@@ -1378,10 +1470,14 @@ class PlayerViewModel @Inject constructor(
                     _uiState.value = _uiState.value.copy(streamLoadPhase = PlayerMessage.Res(R.string.player_phase_preparing_stream))
                 }
                 val resolvedProvidedStream = preResolvedHubStream ?: providedStream?.let { stream ->
-                    runCatching { streamRepository.resolveStreamForPlayback(stream) }.getOrNull() ?: stream
+                    runCatching { streamRepository.resolveStreamForPlayback(stream) }.getOrNull()
+                        // An unresolved YouTube video is only an arvio-youtube:// marker, which the
+                        // player cannot open: it sat on a black screen with no error (#1216).
+                        ?: stream.takeUnless { YouTubeCollection.isStreamMarker(it.url) }
                 }
                 val resolvedProvidedUrl = resolvedProvidedStream?.url
-                    ?: if (isMagnet) null else effectiveProvidedStreamUrl
+                    ?: if (isMagnet || YouTubeCollection.isStreamMarker(effectiveProvidedStreamUrl)) null
+                    else effectiveProvidedStreamUrl
                 playbackDiag(
                     "providedStream resolved=${streamDiag(resolvedProvidedStream)} " +
                         "host=${hostFromUrl(resolvedProvidedUrl)}"
@@ -3426,14 +3522,6 @@ class PlayerViewModel @Inject constructor(
         )
     }
 
-    /** Aggregator addons (AIOStreams) sort results server-side per the user's own web config —
-     *  their streams keep the order the addon returned them in instead of being re-sorted. */
-    private fun keepsOwnStreamOrder(stream: StreamSource): Boolean =
-        stream.addonName.contains("aiostream", ignoreCase = true) ||
-            stream.addonId.contains("aiostream", ignoreCase = true) ||
-            // YouTube's relevance order (see StreamSelector.keepsOwnStreamOrder).
-            stream.addonId == YouTubeCollection.ADDON_ID
-
     private fun sortStreamsByQualityAndSize(
         streams: List<StreamSource>,
         preferredLanguage: String
@@ -3450,6 +3538,7 @@ class PlayerViewModel @Inject constructor(
                 // Streams stay grouped by addon order; within a group, self-ordered addons keep
                 // their original (arrival) order while everything else gets the quality sort.
                 compareBy<IndexedValue<StreamSource>> { addonOrderIndex(it.value) }
+                    .thenBy { keepsOwnStreamOrder(it.value) }
                     .then { a, b ->
                         if (keepsOwnStreamOrder(a.value) && keepsOwnStreamOrder(b.value)) {
                             a.index.compareTo(b.index)
@@ -3644,6 +3733,8 @@ class PlayerViewModel @Inject constructor(
             val selection = when {
                 directResolvedStream != null -> ReachableStreamSelection(stream, directResolvedStream)
                 isHubCloudPageUrl(stream.url.orEmpty()) -> findFirstResolvableAlternative(stream)
+                // The marker of an unresolved YouTube video cannot play (#1216).
+                YouTubeCollection.isStreamMarker(stream.url) -> null
                 else -> ReachableStreamSelection(stream, stream)
             }
             if (selection == null) {
@@ -8775,6 +8866,14 @@ class PlayerViewModel @Inject constructor(
         }) {
             val duration = trackingDuration
             val progressPercent = trackingPercent
+            // Downloaded playback keeps its own resume position: WatchHistoryRepository is
+            // Supabase-backed, so with no connectivity it is the only place progress can land.
+            // The cloud/Trakt writes below still run when online, keeping both in sync.
+            currentOfflineDownloadId?.let { id ->
+                // A finished title starts from the beginning next time, not at its credits.
+                val resumeAt = if (completing) 0L else position
+                runCatching { offlineDownloadManager?.saveResumePosition(id, resumeAt, duration) }
+            }
             val currentTime = System.currentTimeMillis()
             val progressFraction = (progressPercent / 100f).coerceIn(0f, 1f)
             // Trackers store a percentage, never a position, so a resume time on

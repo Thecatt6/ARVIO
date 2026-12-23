@@ -4488,6 +4488,35 @@ class IptvRepository @Inject constructor(
         visitor: (String, IptvProgram) -> Unit) =
         epgIndex.visitWindow(currentEpgIndexKey, channelIds, startMs, endMs, visitor)
 
+    /**
+     * Cached guide programmes whose title contains one of [patterns] (SQL LIKE), with their
+     * channels. Reads only the on-disk guide and channel index; no network. Empty when no IPTV source or guide is set up. Channels from
+     * hidden and PIN-locked groups are included: the caller has to filter them.
+     */
+    suspend fun findCachedGuideProgramsByTitle(
+        patterns: List<String>,
+        startMs: Long,
+        endMs: Long,
+    ): List<Pair<IptvChannel, IptvProgram>> = withContext(Dispatchers.IO) {
+        if (patterns.isEmpty()) return@withContext emptyList()
+        val config = runCatching { observeConfig().first() }.getOrNull() ?: return@withContext emptyList()
+        val key = runCatching { currentEpgIndexKey(config) }.getOrDefault("")
+        if (key.isBlank()) return@withContext emptyList()
+        val rows = runCatching { epgIndex.findProgramsByTitle(key, patterns, startMs, endMs) }.getOrElse {
+            if (it is kotlinx.coroutines.CancellationException) throw it
+            emptyList()
+        }
+        if (rows.isEmpty()) return@withContext emptyList()
+        val channels = runCatching { channelStore.getByIds(key, rows.mapTo(LinkedHashSet()) { it.first }) }
+            .getOrDefault(emptyList())
+        val byId = channels.associateBy { it.id }
+        // Playlist order within one start time, so the same channel comes first on every lookup.
+        val order = channels.withIndex().associate { (index, channel) -> channel.id to index }
+        rows.filter { it.first in byId }
+            .sortedWith(compareBy({ it.second.startUtcMillis }, { order.getValue(it.first) }))
+            .map { (id, program) -> byId.getValue(id) to program }
+    }
+
     fun pagedChannelsByIds(ids: Collection<String>): List<IptvChannel> =
         runCatching { channelStore.getByIds(currentEpgIndexKey, ids) }.getOrDefault(emptyList())
 
@@ -4850,7 +4879,9 @@ class IptvRepository @Inject constructor(
             val parsed = runCatching {
                 guideRequestBudget.request(candidate.url) {
                     // A cold public guide download (a few MB) needs longer than a provider's.
-                    withTimeoutOrNull(if (candidate.addonGuide != null) 60_000L else 12_000L) {
+                    // 30 s for a provider guide: an 18 MB TVHeadend XMLTV can take longer
+                    // than 12 s to read on a slow TV box, and a cut-off read waits 5 minutes (#1208).
+                    withTimeoutOrNull(if (candidate.addonGuide != null) 60_000L else 30_000L) {
                         val jobContext = currentCoroutineContext()
                         runInterruptible(Dispatchers.IO) {
                             fetchAndParseEpg(
@@ -4953,7 +4984,10 @@ class IptvRepository @Inject constructor(
                 sourceKey = currentEpgIndexKey(config),
                 nowNext = nowNext,
                 updatedAtMs = updatedAtMs,
-                shouldAbort = liveTvInteractive::get
+                // Only a large guide gives way to Live TV. A small one is written quickly,
+                // and aborting it while the TV tab's mini player runs
+                // threw away the whole freshly parsed guide (#1208).
+                shouldAbort = { nowNext.size > LargeIptvListChannelCount && liveTvInteractive.get() }
             )
         }.onFailure { error ->
             if (error is kotlinx.coroutines.CancellationException) throw error
@@ -7043,6 +7077,38 @@ class IptvRepository @Inject constructor(
          * refreshes IPTV from Settings — everything is rebuilt on the next
          * resolve.
          */
+        /**
+         * Episodes of series the user linked by hand (#1218). No title or id
+         * scoring here: the user already said which series it is, so only the
+         * season/episode has to match.
+         */
+        suspend fun resolveLinkedSeriesEpisodes(
+            providerKey: String,
+            creds: XtreamCredentials,
+            links: List<IptvManualVodLink>,
+            season: Int,
+            episode: Int,
+            allowNetwork: Boolean
+        ): List<ResolverCachedResolvedEpisode> {
+            val now = System.currentTimeMillis()
+            return links.flatMap { link ->
+                val episodes = loadSeriesInfo(providerKey, creds, link.itemId, allowNetwork)
+                matchEpisodes(episodes, season, episode).map { hit ->
+                    ResolverCachedResolvedEpisode(
+                        streamId = hit.episode.id,
+                        containerExtension = hit.episode.containerExtension,
+                        seriesId = link.itemId,
+                        confidence = 1f,
+                        method = "manual_link",
+                        title = hit.episode.title,
+                        seriesName = link.name.takeIf { it.isNotBlank() }
+                            ?: cachedSeriesName(providerKey, link.itemId),
+                        savedAtMs = now
+                    )
+                }
+            }.distinctBy { it.streamId }
+        }
+
         fun clearAll() {
             catalogMemory.clear()
             runCatching { catalogDir?.deleteRecursively() }
@@ -7195,7 +7261,14 @@ class IptvRepository @Inject constructor(
             if (!isVodSearchEnabled()) return@withContext emptyList()
             val config = streamProviderConfig(observeConfig().first(), allowedProviderIds)
             val hiddenMovieKeys = observeHiddenStalkerCategories(StalkerCatalogKind.MOVIES).first()
-            val xtreamSources = xtreamProvidersForVodImport(config)
+            val xtreamProviders = xtreamProvidersForVodImport(config)
+            // Entries the user picked by hand (#1218) come first and never
+            // depend on the automatic match succeeding.
+            val manualSources = manualMovieLinkSources(
+                manualVodLinks(isSeries = false, tmdbId = tmdbId, imdbId = imdbId),
+                xtreamProviders
+            )
+            val xtreamSources = xtreamProviders
                 .flatMap { provider ->
                     runCatching {
                         findMovieVodSourcesForCredentials(
@@ -7234,8 +7307,231 @@ class IptvRepository @Inject constructor(
                     }.getOrDefault(emptyList())
                         .map { it.withIptvProvider(portal.name).copy(iptvSourceId = portal.id) }
                 }
-            sortVodSources(xtreamSources + stalkerSources)
+            withManualSourcesFirst(manualSources, sortVodSources(xtreamSources + stalkerSources))
         }
+    }
+
+    // ── Manual VOD links (#1218) ────────────────────────────────────────────
+
+    private val manualVodLinkPrefs by lazy {
+        context.getSharedPreferences("iptv_manual_vod_links_v1", Context.MODE_PRIVATE)
+    }
+
+    private fun manualVodLinkKey(isSeries: Boolean, tmdbId: Int?, imdbId: String?): String? {
+        val profileId = runCatching { profileManager.getProfileIdSync() }.getOrDefault("default")
+        return IptvManualVodMatch.linkKey(profileId, isSeries, tmdbId, imdbId)
+    }
+
+    /** The playlist entries the user linked to this title by hand, newest first. */
+    fun manualVodLinks(isSeries: Boolean, tmdbId: Int?, imdbId: String?): List<IptvManualVodLink> {
+        val key = manualVodLinkKey(isSeries, tmdbId, imdbId) ?: return emptyList()
+        return IptvManualVodMatch.decode(gson, manualVodLinkPrefs.getString(key, null))
+            .filter { it.isSeries == isSeries }
+    }
+
+    /**
+     * Remembers [hit] as the playlist entry for this title. Returns false when
+     * the title has no TMDB or IMDb id to store the choice under.
+     */
+    suspend fun saveManualVodLink(
+        isSeries: Boolean,
+        tmdbId: Int?,
+        imdbId: String?,
+        hit: IptvVodSearchHit
+    ): Boolean = withContext(Dispatchers.IO) {
+        val key = manualVodLinkKey(isSeries, tmdbId, imdbId) ?: return@withContext false
+        val link = IptvManualVodLink(
+            sourceId = hit.sourceId,
+            isSeries = isSeries,
+            itemId = hit.itemId,
+            name = hit.name,
+            containerExtension = hit.containerExtension,
+            savedAtMs = System.currentTimeMillis()
+        )
+        val updated = IptvManualVodMatch.withLink(manualVodLinks(isSeries, tmdbId, imdbId), link)
+        manualVodLinkPrefs.edit().putString(key, IptvManualVodMatch.encode(gson, updated)).apply()
+        true
+    }
+
+    /** Forgets every manual link for this title. */
+    suspend fun clearManualVodLinks(isSeries: Boolean, tmdbId: Int?, imdbId: String?) {
+        withContext(Dispatchers.IO) {
+            val key = manualVodLinkKey(isSeries, tmdbId, imdbId) ?: return@withContext
+            manualVodLinkPrefs.edit().remove(key).apply()
+        }
+    }
+
+    /** True when at least one Xtream playlist can be searched by hand for this kind of title. */
+    suspend fun hasXtreamVodSearchProviders(
+        isSeries: Boolean,
+        allowedProviderIds: Set<String>? = null
+    ): Boolean = withContext(Dispatchers.IO) {
+        if (!isVodSearchEnabled()) return@withContext false
+        val config = streamProviderConfig(observeConfig().first(), allowedProviderIds)
+        if (isSeries) xtreamProvidersForSeriesImport(config).isNotEmpty()
+        else xtreamProvidersForVodImport(config).isNotEmpty()
+    }
+
+    /**
+     * Searches the movie (or series) catalogue of every Xtream playlist for
+     * [query]. Uses the catalogue the automatic lookup already downloads and
+     * caches, so a search costs no extra request when that cache is warm.
+     */
+    suspend fun searchXtreamVod(
+        query: String,
+        isSeries: Boolean,
+        allowedProviderIds: Set<String>? = null
+    ): List<IptvVodSearchHit> = withContext(Dispatchers.IO) {
+        if (!isVodSearchEnabled() || query.isBlank()) return@withContext emptyList()
+        val config = streamProviderConfig(observeConfig().first(), allowedProviderIds)
+        val providers = if (isSeries) xtreamProvidersForSeriesImport(config) else xtreamProvidersForVodImport(config)
+        providers.flatMap { provider ->
+            runCatching {
+                if (isSeries) {
+                    val list = getXtreamSeriesList(provider.creds, allowNetwork = true)
+                    IptvManualVodMatch.rank(
+                        query = query,
+                        candidates = list.asSequence().filter { it.seriesId != null && !it.name.isNullOrBlank() },
+                        nameOf = { it.name.orEmpty() },
+                        normalize = ::normalizeLookupText
+                    ).map { item ->
+                        IptvVodSearchHit(
+                            sourceId = provider.sourceId,
+                            providerName = provider.name,
+                            isSeries = true,
+                            itemId = item.seriesId ?: 0,
+                            name = item.name.orEmpty().trim(),
+                            year = item.year?.trim()?.takeIf { it.isNotBlank() }
+                        )
+                    }
+                } else {
+                    val list = getXtreamVodStreams(provider.creds, allowNetwork = true, fast = true)
+                    IptvManualVodMatch.rank(
+                        query = query,
+                        candidates = list.asSequence().filter { it.streamId != null && !it.name.isNullOrBlank() },
+                        nameOf = { it.name.orEmpty() },
+                        normalize = ::normalizeLookupText
+                    ).map { item ->
+                        IptvVodSearchHit(
+                            sourceId = provider.sourceId,
+                            providerName = provider.name,
+                            isSeries = false,
+                            itemId = item.streamId ?: 0,
+                            name = item.name.orEmpty().trim(),
+                            year = item.year?.trim()?.takeIf { it.isNotBlank() },
+                            containerExtension = item.containerExtension?.trim()?.takeIf { it.isNotBlank() }
+                        )
+                    }
+                }
+            }.onFailure { error ->
+                if (error is kotlinx.coroutines.CancellationException) throw error
+                System.err.println("[VOD] manual search failed for ${provider.name}: $error")
+            }.getOrDefault(emptyList())
+        }.filter { it.itemId > 0 }
+    }
+
+    /** The second line of a manually linked source: its playlist, then "Linked by you". */
+    private fun manualProviderLabel(providerName: String): String {
+        val label = manualVodLinkLabel()
+        return if (providerName.isBlank()) label else "${providerName.trim()} \u00b7 $label"
+    }
+
+    private fun manualVodLinkLabel(): String =
+        runCatching { context.getString(R.string.iptv_vod_manual_link_label) }.getOrDefault("Linked by you")
+
+    /** The playable movie sources of manual links whose playlist is still configured. */
+    private fun manualMovieLinkSources(
+        links: List<IptvManualVodLink>,
+        providers: List<XtreamVodProvider>
+    ): List<StreamSource> {
+        if (links.isEmpty()) return emptyList()
+        val label = manualVodLinkLabel()
+        return links.mapNotNull { link ->
+            val provider = providers.firstOrNull { it.sourceId == link.sourceId } ?: return@mapNotNull null
+            val creds = provider.creds
+            val ext = link.containerExtension?.trim()?.ifBlank { null } ?: "mp4"
+            StreamSource(
+                source = link.name.ifBlank { "IPTV VOD" },
+                addonName = "IPTV VOD",
+                addonId = IptvVodSourceIds.XTREAM,
+                quality = inferQuality(link.name),
+                size = "",
+                url = "${creds.baseUrl}/movie/${creds.username}/${creds.password}/${link.itemId}.$ext",
+                description = label
+            ).withIptvProvider(manualProviderLabel(provider.name)).copy(iptvSourceId = provider.sourceId)
+        }
+    }
+
+    /**
+     * The playable sources of a search hit for this title, so the picker can
+     * offer them the moment the user links it. Movies give one source; a series
+     * gives the variants of [season]/[episode] in that series.
+     */
+    suspend fun sourcesForManualHit(
+        hit: IptvVodSearchHit,
+        season: Int? = null,
+        episode: Int? = null
+    ): List<StreamSource> = withContext(Dispatchers.IO) {
+        val config = observeConfig().first()
+        val link = IptvManualVodLink(
+            sourceId = hit.sourceId,
+            isSeries = hit.isSeries,
+            itemId = hit.itemId,
+            name = hit.name,
+            containerExtension = hit.containerExtension
+        )
+        if (!hit.isSeries) {
+            return@withContext manualMovieLinkSources(listOf(link), xtreamProvidersForVodImport(config))
+        }
+        if (season == null || episode == null) return@withContext emptyList()
+        val provider = xtreamProvidersForSeriesImport(config).firstOrNull { it.sourceId == hit.sourceId }
+            ?: return@withContext emptyList()
+        linkedSeriesEpisodeSources(provider, listOf(link), season, episode, allowNetwork = true)
+            .map { it.withIptvProvider(manualProviderLabel(provider.name)).copy(iptvSourceId = provider.sourceId) }
+    }
+
+    private suspend fun linkedSeriesEpisodeSources(
+        provider: XtreamVodProvider,
+        links: List<IptvManualVodLink>,
+        season: Int,
+        episode: Int,
+        allowNetwork: Boolean
+    ): List<StreamSource> {
+        if (links.isEmpty()) return emptyList()
+        val creds = provider.creds
+        val activeProfileId = runCatching { profileManager.getProfileIdSync() }.getOrDefault("default")
+        val providerKey = "$activeProfileId|${xtreamCacheKey(creds)}"
+        val label = manualVodLinkLabel()
+        return seriesResolver.resolveLinkedSeriesEpisodes(
+            providerKey = providerKey,
+            creds = creds,
+            links = links,
+            season = season,
+            episode = episode,
+            allowNetwork = allowNetwork
+        ).map { resolved ->
+            val ext = resolved.containerExtension?.trim()?.ifBlank { null } ?: "mp4"
+            val seriesName = resolved.seriesName?.takeIf { it.isNotBlank() }
+            val episodeTitle = resolved.title?.trim().orEmpty()
+            val sourceName = episodeTitle.ifBlank { "${seriesName ?: ""} S${season}E${episode}".trim() }
+            StreamSource(
+                source = sourceName,
+                addonName = "IPTV Series VOD",
+                addonId = IptvVodSourceIds.XTREAM,
+                quality = inferQualityFrom(seriesName, sourceName),
+                rawLabel = seriesName,
+                size = "",
+                url = "${creds.baseUrl}/series/${creds.username}/${creds.password}/${resolved.streamId}.$ext",
+                description = label
+            )
+        }
+    }
+
+    /** Puts manually linked sources first; an automatic match of the same stream is dropped. */
+    private fun withManualSourcesFirst(manual: List<StreamSource>, automatic: List<StreamSource>): List<StreamSource> {
+        if (manual.isEmpty()) return automatic
+        val manualUrls = manual.mapNotNull { it.url?.trim() }.toSet()
+        return manual + automatic.filterNot { it.url?.trim() in manualUrls }
     }
 
     private suspend fun findMovieVodSourcesForCredentials(
@@ -8355,7 +8651,22 @@ class IptvRepository @Inject constructor(
             val config = streamProviderConfig(observeConfig().first(), allowedProviderIds)
             val hiddenSeriesKeys = observeHiddenStalkerCategories(StalkerCatalogKind.SERIES).first()
             val hiddenMovieKeys = observeHiddenStalkerCategories(StalkerCatalogKind.MOVIES).first()
-            val xtreamSources = xtreamProvidersForSeriesImport(config)
+            val xtreamProviders = xtreamProvidersForSeriesImport(config)
+            // A series the user linked by hand (#1218) answers for its playlist
+            // directly; the automatic lookup still runs for every playlist.
+            val seriesLinks = manualVodLinks(isSeries = true, tmdbId = tmdbId, imdbId = imdbId)
+            val manualSources = if (seriesLinks.isEmpty()) emptyList() else xtreamProviders.flatMap { provider ->
+                val providerLinks = seriesLinks.filter { it.sourceId == provider.sourceId }
+                runCatching {
+                    linkedSeriesEpisodeSources(provider, providerLinks, season, episode, allowNetwork)
+                }.onFailure { error ->
+                    if (error is kotlinx.coroutines.CancellationException) throw error
+                    System.err.println("[VOD] manual series link failed for ${provider.name}: $error")
+                }.getOrDefault(emptyList())
+                    .map { it.withIptvProvider(manualProviderLabel(provider.name)).copy(iptvSourceId = provider.sourceId) }
+            }
+            if (manualSources.isNotEmpty()) onSources(manualSources)
+            val xtreamSources = xtreamProviders
                 .flatMap { provider ->
                     runCatching {
                         findEpisodeVodSourcesForCredentials(
@@ -8378,7 +8689,7 @@ class IptvRepository @Inject constructor(
             // Additive second provider, exactly as on the movie path: each
             // Stalker portal is searched on its own, and a failing portal never
             // removes Xtream results.
-            onSources(sortVodSources(xtreamSources))
+            onSources(withManualSourcesFirst(manualSources, sortVodSources(xtreamSources)))
             val completedSources = xtreamSources.toMutableList()
             val stalkerSources = activeStalkerSeriesPortals(config)
                 .flatMap { portal ->
@@ -8402,10 +8713,10 @@ class IptvRepository @Inject constructor(
                         .map { it.withIptvProvider(portal.name).copy(iptvSourceId = portal.id) }
                         .also { found ->
                             completedSources.addAll(found)
-                            onSources(sortVodSources(completedSources))
+                            onSources(withManualSourcesFirst(manualSources, sortVodSources(completedSources)))
                         }
                 }
-            sortVodSources(xtreamSources + stalkerSources)
+            withManualSourcesFirst(manualSources, sortVodSources(xtreamSources + stalkerSources))
         }
     }
 
