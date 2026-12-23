@@ -56,13 +56,9 @@ jobs:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
           SUPABASE_PUBLISHABLE_KEY: ${{ secrets.SUPABASE_PUBLISHABLE_KEY }}
-          GOOGLE_WEB_CLIENT_ID: ${{ secrets.GOOGLE_WEB_CLIENT_ID }}
           TMDB_API_KEY: ${{ secrets.TMDB_API_KEY }}
-          TRAKT_CLIENT_ID: ${{ secrets.TRAKT_CLIENT_ID }}
-          TRAKT_CLIENT_SECRET: ${{ secrets.TRAKT_CLIENT_SECRET }}
           MDBLIST_CLIENT_ID: ${{ secrets.MDBLIST_CLIENT_ID }}
-          TELEGRAM_API_ID: ${{ secrets.TELEGRAM_API_ID }}
-          TELEGRAM_API_HASH: ${{ secrets.TELEGRAM_API_HASH }}
+          SIMKL_V2_CLIENT_ID: ${{ secrets.SIMKL_V2_CLIENT_ID }}
         run: |
           python3 - <<'PY'
           import os
@@ -73,16 +69,15 @@ jobs:
               "SUPABASE_URL",
               "SUPABASE_ANON_KEY",
               "SUPABASE_PUBLISHABLE_KEY",
-              "GOOGLE_WEB_CLIENT_ID",
               "TMDB_API_KEY",
-              "TRAKT_CLIENT_ID",
-              "TRAKT_CLIENT_SECRET",
               "MDBLIST_CLIENT_ID",
-              "TELEGRAM_API_ID",
-              "TELEGRAM_API_HASH",
+              "SIMKL_V2_CLIENT_ID",
           ]
           overrides = {k: os.environ[k].strip() for k in keys if os.environ.get(k, "").strip()}
-          lines = Path("secrets.defaults.properties").read_text(encoding="utf-8").splitlines()
+
+          base_path = Path("secrets.defaults.properties")
+          lines = base_path.read_text(encoding="utf-8").splitlines() if base_path.exists() else []
+
           written = set()
           out = []
           for line in lines:
@@ -94,10 +89,12 @@ jobs:
                       written.add(key)
                       continue
               out.append(line)
+
           for key in keys:
               if key in overrides and key not in written:
                   out.append(f"{key}={overrides[key]}")
-          Path("secrets.properties").write_text("\n".join(out) + "\n", encoding="utf-8")
+
+          Path("secrets.properties").write_text("\n".join(out) + ("\n" if out else ""), encoding="utf-8")
           PY
 
       - name: Prepare release signing (if configured)
