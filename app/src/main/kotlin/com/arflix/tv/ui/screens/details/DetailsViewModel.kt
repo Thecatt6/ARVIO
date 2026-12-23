@@ -2628,16 +2628,27 @@ class DetailsViewModel @Inject constructor(
                                 // Plugin finished loading (with or without results)
                                 val updatedNames = current.loadingPluginNames - scraperInfo.name
                                 if (results.isNotEmpty()) {
-                                    val pluginStreams = results.map { it.toStreamSource() }
-                                    val merged = sortPlayableStreamsFirst(
-                                        (current.streams + pluginStreams)
-                                            .distinctBy(::providerScopedStreamIdentity)
-                                    )
-                                    _uiState.value = current.copy(
-                                        streams = merged,
-                                        isLoadingStreams = false,
-                                        loadingPluginNames = updatedNames
-                                    )
+                                    val mapped = results.map { it.toStreamSource() }
+                                    val pluginStreams = if (com.arflix.tv.p2p.P2pSettings.isEnabled) {
+                                        mapped
+                                    } else {
+                                        mapped.filterNot(com.arflix.tv.data.repository.TorrentIds::isTorrentStream)
+                                    }
+                                    if (pluginStreams.isNotEmpty()) {
+                                        val merged = sortPlayableStreamsFirst(
+                                            (current.streams + pluginStreams)
+                                                .distinctBy(::providerScopedStreamIdentity)
+                                        )
+                                        _uiState.value = current.copy(
+                                            streams = merged,
+                                            isLoadingStreams = false,
+                                            loadingPluginNames = updatedNames
+                                        )
+                                    } else {
+                                        _uiState.value = current.copy(
+                                            loadingPluginNames = updatedNames
+                                        )
+                                    }
                                 } else {
                                     _uiState.value = current.copy(
                                         loadingPluginNames = updatedNames

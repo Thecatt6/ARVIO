@@ -251,3 +251,42 @@ their content. The statistics do not test playback, rank providers, or initiate
 network requests. They are bounded, held only in memory and reset on sign-out,
 plugin reset or the catalog's Reset session statistics action. No titles,
 media identifiers, URLs or response contents are retained or sent to Supabase.
+
+## Torrent streams (sideload, external TorrServer)
+
+Sideload builds can play torrent results returned by `getStreams` (or
+`// @arvio-addon` `stream` handlers) through TorrServer when
+**Settings → Playback → P2P torrents** is enabled (off by default). When that
+switch is off, torrent streams from plugins are hidden and no TorrServer
+request is sent.
+
+Each torrent item may return either an `infoHash` without `url`, a `magnet:`
+URI, a bare btih hash, or a direct `.torrent` URL:
+
+```js
+return [
+    {
+        title: "Example Movie 2160p",
+        infoHash: "0123456789abcdef0123456789abcdef01234567",
+        fileIdx: 0,
+        sources: ["tracker:udp://tracker.opentrackr.org:1337/announce"],
+        quality: "4K",
+        size: "12.4 GB",
+        language: "it",
+        seeders: 42,
+        peers: 7,
+        filename: "Example.Movie.2160p.mkv",
+        description: "Multi audio"
+    }
+];
+```
+
+Optional torrent fields: `fileIdx` (or `fileIndex`, 0-based index for multi-file
+packs), `sources` or `trackers` (HTTP(S)/UDP tracker URLs, with or without the
+`tracker:` prefix), `filename` (or `behaviorHints.filename`), `seeders`,
+`peers`, and `description`. Missing trackers from `sources`/`trackers` are
+appended to `magnet:` links before forwarding them to TorrServer (the configured
+URL, or `http://127.0.0.1:8090` / `http://localhost:8090` on the device). When
+switching streams or closing the player, the app sends a best-effort
+`{"action":"drop","hash":"..."}` request to TorrServer so its active cache and
+peer session are released without deleting saved entries from a shared server.
