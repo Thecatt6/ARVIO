@@ -92,7 +92,6 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.input.ImeAction
 import com.arflix.tv.ui.components.SourceAddonTab
 import com.arflix.tv.ui.components.buildSourceAddonTabs
