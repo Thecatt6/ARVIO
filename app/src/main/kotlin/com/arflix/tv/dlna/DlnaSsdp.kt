@@ -9,6 +9,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.launch
 import java.net.DatagramPacket
 import java.net.Inet4Address
@@ -82,7 +83,7 @@ class DlnaSsdp(
                 runCatching { send(s, group, buildNotify(location, nt, uuid, "ssdp:alive")) }
             }
             val buf = ByteArray(4096)
-            while (isActive) {
+            while (currentCoroutineContext().isActive) {
                 val packet = DatagramPacket(buf, buf.size)
                 try {
                     s.receive(packet)
