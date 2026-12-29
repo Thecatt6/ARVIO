@@ -127,6 +127,8 @@
     <string name="news_sources_all_countries">Tutti i paesi</string>
     <string name="p2p_torrents">Torrent P2P</string>
     <string name="p2p_torrents_desc">Riproduce fonti torrent (magnet, info hash) tramite TorrServer (l\'URL configurato, o un\'app TorrServe su 127.0.0.1:8090). Disattivato: le fonti torrent sono nascoste e non viene eseguito nulla in P2P. Salvato su questo dispositivo.</string>
+    <string name="dlna_server">Server multimediale DLNA</string>
+    <string name="dlna_server_desc">Consenti a TV e altri lettori DLNA su questa rete Wi-Fi di sfogliare e riprodurre le sorgenti ARVIO presenti su questo telefono. Disattivato: nulla viene annunciato. Salvato su questo dispositivo.</string>
     <string name="playback_buffer_vod">Buffer video</string>
     <string name="playback_buffer_vod_desc">Quanto in anticipo vengono caricati film ed episodi, anche in pausa. Grande o Massimo aiuta con file remux grandi e fonti lente come Usenet, ma usa più memoria. Vale dal prossimo titolo che riproduci.</string>
     <string name="playback_buffer_live">Buffer TV in diretta</string>

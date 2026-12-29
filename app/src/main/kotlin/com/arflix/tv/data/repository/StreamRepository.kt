@@ -564,6 +564,20 @@ class StreamRepository @Inject constructor(
             ensureAddonHealthLoaded()
             loadQualityFiltersCache()
         }
+        // The DLNA media server resolves its catalog entries through the same path as playback,
+        // so a TV always gets the same URL (and headers) the phone would play.
+        com.arflix.tv.dlna.DlnaServerManager.resolver = resolver@{ item ->
+            val source = item.stream ?: return@resolver null
+            val resolved = runCatching { resolveStreamForPlayback(source) }.getOrNull()
+                ?: return@resolver null
+            val url = resolved.url ?: return@resolver null
+            com.arflix.tv.dlna.ResolvedDlnaMedia(
+                url = com.arflix.tv.dlna.DlnaServerManager.rewriteLocalHost(url),
+                headers = resolved.behaviorHints?.proxyHeaders?.request.orEmpty(),
+                mimeType = com.arflix.tv.dlna.DlnaCatalogPublisher.streamMimeType(resolved.url),
+                filename = resolved.behaviorHints?.filename,
+            )
+        }
     }
 
     /**

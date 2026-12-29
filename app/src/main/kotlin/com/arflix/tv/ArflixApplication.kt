@@ -114,6 +114,8 @@ class ArflixApplication : Application(), Configuration.Provider, ImageLoaderFact
         OkHttpProvider.init(this)
         // The per-device P2P switch must be readable before anything lists sources.
         com.arflix.tv.p2p.P2pSettings.init(this)
+        // The per-device DLNA media server switch, read by Settings and the player.
+        com.arflix.tv.dlna.DlnaServerManager.init(this)
     }
 
     override fun onCreate() {
