@@ -426,7 +426,9 @@ private fun PlayerScreenContent(args: PlayerScreenArgs, viewModel: PlayerViewMod
     if (showCastChooser) {
         com.arflix.tv.cast.CastDeviceChooserDialog(
             castManager = castManager,
-            canCast = { castManager.isCastableUrl(uiState.selectedStreamUrl) },
+            // Local and header-protected sources are proxied by the phone, so every source the
+            // player can play can also be cast.
+            canCast = { true },
             onDismiss = { showCastChooser = false }
         )
     }
@@ -436,10 +438,6 @@ private fun PlayerScreenContent(args: PlayerScreenArgs, viewModel: PlayerViewMod
         android.widget.Toast.makeText(context, context.getString(msgRes), android.widget.Toast.LENGTH_LONG).show()
         castManager.clearCastError()
     }
-    // Hide cast button for streams that require custom request headers (Authorization, Referer, etc.)
-    // since the Chromecast default receiver fetches the URL directly without those headers.
-    val streamNeedsHeaders = uiState.selectedStream
-        ?.behaviorHints?.proxyHeaders?.request?.isNotEmpty() == true
     val playbackActivityManager = remember(context) {
         context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
     }
@@ -2762,6 +2760,18 @@ private fun PlayerScreenContent(args: PlayerScreenArgs, viewModel: PlayerViewMod
     // ExoPlayer from it after disconnecting (remoteMediaClient is null by then).
     var lastCastPositionMs by remember { mutableStateOf(0L) }
     var localPlaybackHandedOff by remember { mutableStateOf(false) }
+    var lastCastProxyUrl by remember { mutableStateOf<String?>(null) }
+
+    // Feed the DLNA media server with the current title's streams, so a TV on the same Wi-Fi
+    // can browse and play them. The server resolves each entry through the player's own
+    // resolution path when the TV asks for it.
+    LaunchedEffect(uiState.title, uiState.streams, uiState.selectedStream) {
+        com.arflix.tv.dlna.DlnaCatalogPublisher.publishTitle(
+            title = uiState.title,
+            streams = uiState.streams,
+            nowPlaying = uiState.selectedStream,
+        )
+    }
 
     // When cast session starts: pause local ExoPlayer and hand the URL off to Chromecast.
     // When cast session ends: resume local ExoPlayer from the last reported cast position.
@@ -2776,11 +2786,28 @@ private fun PlayerScreenContent(args: PlayerScreenArgs, viewModel: PlayerViewMod
                     exoPlayer.pause()
                     iptvVodGate.closeForCast(exoPlayer)
                 }
+                // A source that needs request headers (or a loopback TorrServer URL) cannot be
+                // fetched by the TV directly: serve it from this phone and cast that URL instead.
+                val castUrl = withContext(Dispatchers.IO) {
+                    val headers = uiState.selectedStream
+                        ?.behaviorHints?.proxyHeaders?.request.orEmpty()
+                    if (headers.isNotEmpty()) {
+                        com.arflix.tv.dlna.DlnaServerManager.proxyFor(
+                            url = url,
+                            headers = headers,
+                            mimeType = guessCastMimeType(url),
+                            title = uiState.title,
+                        ) ?: url
+                    } else {
+                        com.arflix.tv.dlna.DlnaServerManager.rewriteLocalHost(url)
+                    }
+                }
+                lastCastProxyUrl = if (castUrl != url) castUrl else null
                 castManager.loadMedia(
-                    url = url,
+                    url = castUrl,
                     title = uiState.title,
                     imageUrl = uiState.backdropUrl,
-                    mimeType = guessCastMimeType(url),
+                    mimeType = guessCastMimeType(castUrl),
                     positionMs = posMs
                 )
             }
@@ -2795,6 +2822,8 @@ private fun PlayerScreenContent(args: PlayerScreenArgs, viewModel: PlayerViewMod
                 }
                 localPlaybackHandedOff = false
                 lastCastPositionMs = 0L
+                lastCastProxyUrl?.let { com.arflix.tv.dlna.DlnaServerManager.releaseProxy(it) }
+                lastCastProxyUrl = null
             }
             else -> Unit
         }
@@ -4934,7 +4963,7 @@ private fun PlayerScreenContent(args: PlayerScreenArgs, viewModel: PlayerViewMod
                 currentPlaybackSpeed = currentPlaybackSpeed,
                 aspectModeLabel = aspectModeLabel,
                 isCasting = isCasting,
-                showCastButton = castAvailable && !streamNeedsHeaders,
+                showCastButton = castAvailable,
                 showPipButton = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O,
                 seekPreviewFrame = displayPreviewFrame,
                 onScrubPreviewPosition = { position ->
@@ -5205,8 +5234,9 @@ private fun PlayerScreenContent(args: PlayerScreenArgs, viewModel: PlayerViewMod
                                 }
                             }
 
-                            // Cast button — mobile/tablet only; hidden when stream requires custom headers
-                            if (isTouchDevice && castAvailable && !streamNeedsHeaders) {
+                            // Cast button — mobile/tablet only. Header-protected and local
+                            // sources are proxied by the phone, so every playable source is castable.
+                            if (isTouchDevice && castAvailable) {
                                 val castDeviceName = (castState as? CastManager.CastState.Casting)?.deviceName
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,

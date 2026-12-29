@@ -349,6 +349,8 @@ internal const val BILINGUAL_SUBTITLES_ROW = 74
 
 /** Settings > Playback: P2P torrents through an external TorrServer (per device, off by default). */
 internal const val P2P_TORRENTS_ROW = 78
+/** Settings > Playback: phone acts as a DLNA media server for TVs on the same Wi-Fi. */
+internal const val DLNA_SERVER_ROW = 90
 
 private val tvGeneralSectionIds = setOf(
     "language",
@@ -438,7 +440,7 @@ internal fun tvGeneralRowsForSection(section: String): List<Int> {
             (if (BuildConfig.AUDIO_SYNC_AVAILABLE) listOf(48) else emptyList()) +
             listOf(39, 9, 45, BILINGUAL_SUBTITLES_ROW)
         "ai_subtitles" -> listOf(28, 29, 30, 31, 32, 33) + LIVE_AI_SUBS_ROWS
-        "playback" -> listOf(10, 11, AUTO_SOURCE_FAILOVER_ROW, EXTERNAL_PLAYER_ROW, 12, 43, 44, 55, P2P_TORRENTS_ROW) +
+        "playback" -> listOf(10, 11, AUTO_SOURCE_FAILOVER_ROW, EXTERNAL_PLAYER_ROW, 12, 43, 44, 55, P2P_TORRENTS_ROW, DLNA_SERVER_ROW) +
             (if (com.arflix.tv.ui.screens.player.preview.SEEK_THUMBNAILS_AVAILABLE) listOf(SEEK_THUMBNAILS_ROW) else emptyList()) +
             listOf(13, 14, 34, 37, 16, 15, 40, 27, VOD_BUFFER_ROW, LIVE_BUFFER_ROW, LIVE_TIMESHIFT_ROW, ADDON_PUBLIC_GUIDE_ROW, 53, 54, 60, STORAGE_ROW)
         "appearance" -> listOf(17, CUSTOM_POSTER_ROW, 49, HOME_BILLBOARD_ROW, 50, 18, 20, 21, 24, 23, 22, 41, 46, 36, 47, 56, 57) +
@@ -1668,6 +1670,7 @@ fun SettingsScreen(
                                                 SECONDARY_AUDIO_ROW -> openSecondaryAudioPicker()
                                                 AUTO_SOURCE_FAILOVER_ROW -> viewModel.setAutoSourceFailover(!uiState.autoSourceFailover)
                                                 P2P_TORRENTS_ROW -> com.arflix.tv.p2p.P2pSettings.toggle()
+                                                DLNA_SERVER_ROW -> com.arflix.tv.dlna.DlnaServerManager.toggle()
                                                 EXTERNAL_PLAYER_ROW -> viewModel.setExternalPlayer(!uiState.externalPlayer)
                                                 4 -> viewModel.cycleSubtitleSize()
                                                 5 -> viewModel.cycleSubtitleColor()
@@ -7426,6 +7429,7 @@ private fun tvSettingsFocusedHelp(section: String, focusedIndex: Int): TvSetting
             SEEK_THUMBNAILS_ROW -> TvSettingsHelp(stringResource(R.string.seek_thumbnails), stringResource(R.string.seek_thumbnails_desc))
             AUTO_SOURCE_FAILOVER_ROW -> TvSettingsHelp(stringResource(R.string.auto_source_failover), stringResource(R.string.auto_source_failover_desc))
             P2P_TORRENTS_ROW -> TvSettingsHelp(stringResource(R.string.p2p_torrents), stringResource(R.string.p2p_torrents_desc))
+            DLNA_SERVER_ROW -> TvSettingsHelp(stringResource(R.string.dlna_server), stringResource(R.string.dlna_server_desc))
             EXTERNAL_PLAYER_ROW -> TvSettingsHelp(stringResource(R.string.external_player), stringResource(R.string.external_player_desc))
             27 -> TvSettingsHelp(stringResource(R.string.volume_boost), stringResource(R.string.settings_help_volume_boost_desc))
             53, 54 -> TvSettingsHelp(stringResource(R.string.playback_cache_size), stringResource(R.string.settings_help_playback_cache_desc))
@@ -7701,6 +7705,12 @@ private fun TvGeneralSettingsRows(
                     SettingsToggleRow(stringResource(R.string.p2p_torrents),
                         stringResource(R.string.p2p_torrents_desc), p2pEnabled,
                         focusedIndex == localIndex, { com.arflix.tv.p2p.P2pSettings.setEnabled(it) }, Modifier.settingsFocusSlot(localIndex))
+                }
+                DLNA_SERVER_ROW -> SettingsRecomposeScope {
+                    val dlnaEnabled by com.arflix.tv.dlna.DlnaPrefs.enabled.collectAsState()
+                    SettingsToggleRow(stringResource(R.string.dlna_server),
+                        stringResource(R.string.dlna_server_desc), dlnaEnabled,
+                        focusedIndex == localIndex, { com.arflix.tv.dlna.DlnaServerManager.setEnabled(it) }, Modifier.settingsFocusSlot(localIndex))
                 }
                 AUTO_SOURCE_FAILOVER_ROW -> SettingsRecomposeScope { SettingsToggleRow(stringResource(R.string.auto_source_failover),
                     stringResource(R.string.auto_source_failover_desc), autoSourceFailover,
